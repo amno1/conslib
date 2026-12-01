@@ -19,7 +19,59 @@
 (defpackage #:consutils.common
   (:use #:cl)
   (:export
+   #:signal-number
+   #:sig-to-str
+   #:*signal-table*
+   #:stop-finalizer-thread
+   #:listing-quoting-style
+   #:%gethostid
+   #:group-name
+   #:order-group-ids
+   #:+s-ifmt+
+   #:+s-ififo+
+   #:+s-ifchr+
+   #:+s-ifdir+
+   #:+s-ifblk+
+   #:+s-ifreg+
+   #:+s-iflnk+
+   #:+s-ifsock+
+   #:with-file-status
+   #:st-dev
+   #:st-ino
+   #:st-mode
+   #:st-uid
+   #:st-gid
+   #:st-size
+   #:st-atime-sec
+   #:st-atime-nsec
+   #:st-mtime-sec
+   #:st-mtime-nsec
+   #:%euidaccess
+   #:%strcoll
+   #:close-substitute-descriptor
+   #:%getlogin
+   #:%getpriority
+   #:%setpriority
+   #:%sched-getaffinity
+   #:%sched-getscheduler
+   #:online-processors
+   #:unescape-mount
+   #:parse-mount-line
+   #:fork-single-threaded
+   #:%pathconf
+   #:%mbrlen
+   #:use-byte-output
+   #:hard-locale-time-p
+   #:format-local-time
+   #:%getaddrinfo
+   #:%freeaddrinfo
    #:default-quoting-style
+   #:write-time-format
+   #:read-all-fd
+   #:+sizeof-stat+
+   #:+at-fdcwd+
+   #:+at-symlink-nofollow+
+   #:+sizeof-tm+
    #:*help-header*
    #:*copyright-header*
    #:print-version-info
@@ -49,6 +101,7 @@
    #:+ulong-max+
    #:+uint32-max+
    #:+int-max+
+   #:+long-max+
    #:cstr
    #:with-cstrings
    #:utsname-strings
@@ -72,6 +125,8 @@
    #:sap-byte-string
    #:*quoting-styles*
    #:match-quoting-style
+   #:argmatch-message
+   #:format-entry
    #:default-quoting-style
    #:argmatch
    #:prefix-matches
@@ -125,6 +180,7 @@
    #:*out*
    #:out-byte
    #:out-octets
+   #:out-repeat
    #:out-string
    #:out
    #:flush-output-buffer
@@ -147,6 +203,8 @@
    #:%lstat
    #:%readlink
    #:%execvp
+   #:%execv
+   #:exec-command
    #:%sysconf
    #:%uname
    #:%geteuid
@@ -168,6 +226,12 @@
    #:%tzset
    #:%localtime-r
    #:%strftime
+   #:%fnmatch
+   #:%openat
+   #:%fstatat
+   #:%fdopendir
+   #:%readdir
+   #:%closedir
    #:%strtod
    #:%sigrtmin
    #:%sigrtmax
@@ -195,14 +259,21 @@
    #:clear-errno
    #:%setlocale
    #:%strtod
+   #:s64
+   #:+long-max+
    #:+lc-numeric+)
   (:export
    #:parse-duration
-   #:dtimespec-bound))
+   #:dtimespec-bound
+   #:dtotimespec
+   #:+time-t-max+))
 
 (defpackage #:consutils.utmp
   (:use #:cl)
   (:import-from #:consutils.common
+   #:%getaddrinfo
+   #:%freeaddrinfo
+   #:sap-byte-string
    #:program-usage-failure
    #:quote-arg)
   (:export
@@ -231,6 +302,8 @@
    #:+wtmp-file+
    #:read-utmp
    #:user-process-p
+   #:utmp-line-status
+   #:split-host
    #:extract-trimmed-name
    #:run-with-utmp-operand))
 
@@ -265,7 +338,7 @@
 (defpackage #:consutils.pool
   (:use #:cl)
   (:import-from #:consutils.common
-   #:%sysconf
+   #:online-processors
    #:%aligned-alloc)
   (:import-from #:consutils.io
    #:%free)
@@ -324,6 +397,7 @@
    #:+ulong-max+
    #:+uint32-max+
    #:+int-max+
+   #:+long-max+
    #:quote-name
    #:flush-output-buffer
    #:out-byte
@@ -371,5 +445,22 @@
      #:change-window-size
      #:%xstrtol-columns
      #:screen-columns))
+
+(defpackage #:consutils.selinux
+  (:use #:cl)
+  (:import-from #:consutils.common
+   #:%dlopen
+   #:%dlsym
+   #:clear-errno
+   #:errno
+   #:sap-byte-string)
+  (:import-from #:consutils.io
+   #:null-sap)
+  (:export
+   #:+enotsup+
+   #:selinux-function
+   #:selinux-enabled-p
+   #:free-context
+   #:file-context))
 
 ;;; packages.cl ends here

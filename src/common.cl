@@ -44,11 +44,18 @@
 (defconstant +lc-ctype+ 0)
 (defconstant +lc-numeric+ 1)
 (defconstant +lc-time+ 2)
+(defconstant +at-fdcwd+ -100)
+(defconstant +at-symlink-nofollow+ #x100)
+
+(defconstant +sizeof-stat+ 144)
+(defconstant +sizeof-tm+ 56)
+
 (defconstant +lc-all+ 6)
 
 (defconstant +ulong-max+ (1- (ash 1 64)))
 (defconstant +uint32-max+ (1- (ash 1 32)))
 (defconstant +int-max+ (1- (ash 1 31)))
+(defconstant +long-max+ (1- (ash 1 63)))
 
 ;;; Seconds from 1900-01-01, where universal time starts, to 1970-01-01.
 (defconstant +unix-to-universal+ 2208988800)
@@ -186,8 +193,11 @@ inherits them.  The signals SBCL itself relies on are left alone."
 standard output."
   ;; The condition's contents are dynamic.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  ;; Several streams may write to descriptor 1.
   (if (and (typep e '(and stream-error simple-condition))
-           (eq (stream-error-stream e) sb-sys:*stdout*))
+           (let ((stream (stream-error-stream e)))
+             (and (typep stream 'sb-sys:fd-stream)
+                  (eql (sb-sys:fd-stream-fd stream) 1))))
       (format nil "write error: ~a"
               (car (last (simple-condition-format-arguments e))))
       (princ-to-string e)))
@@ -198,9 +208,27 @@ or :VERSION, with exit status 0; evaluate BODY for any other ACTION."
   (let ((value (gensym "ACTION")))
     `(let ((,value ,action))
        (case ,value
-         (:help (,(intern "PRINT-HELP" *package*)) 0)
-         (:version (,(intern "PRINT-VERSION" *package*)) 0)
+         ;; Written out here, so that a failure is not lost.
+         (:help (,(intern "PRINT-HELP" *package*))
+          (finish-output *standard-output*)
+          0)
+         (:version (,(intern "PRINT-VERSION" *package*))
+          (finish-output *standard-output*)
+          0)
          (t ,@body)))))
+
+(defun close-substitute-descriptor ()
+  "Close the standard descriptor that SBCL put the terminal on, if any.
+
+SBCL opens /dev/tty as it starts, which takes the place of a standard
+descriptor that was closed.  The program must see that one closed."
+  ;; The stream is of any kind.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((tty sb-sys:*tty*))
+    (when (and (typep tty 'sb-sys:fd-stream)
+               (< (sb-sys:fd-stream-fd tty) 3))
+      (sb-ext:cancel-finalization tty)
+      (%close (sb-sys:fd-stream-fd tty)))))
 
 (defmacro define-main ((name &key (error-code 1) (interrupt-code 130)
                               (usage-exit-code 1) usage-prefix usage-help-name
@@ -219,6 +247,7 @@ The program reads names as bytes."
        (read-names-as-bytes)
        (defun ,main-sym ()
         (sb-ext:disable-debugger)
+        (close-substitute-descriptor)
         (use-byte-error-output)
         ,@(when reset-sigpipe
             '((restore-sigpipe)))
@@ -275,6 +304,14 @@ expects it."
   (sb-ext:octets-to-string
    octets :end end
    :external-format (name-external-format)))
+
+(defun use-byte-output ()
+  "Make *STANDARD-OUTPUT* write names as the system gave them."
+  (when (%byte-names-p)
+    (setf *standard-output*
+          (sb-sys:make-fd-stream 1 :output t :buffering :full
+                                   :external-format
+                                   '(:latin-1 :replacement #\?)))))
 
 (defun use-byte-error-output ()
   "Make *ERROR-OUTPUT* write names as the system gave them."
@@ -444,6 +481,17 @@ exit."
          (alloc-c-argv ,strings ,external-format)
        (unwind-protect (progn ,@body)
          (free-c-argv ,ptrs ,bufs)))))
+
+(defun exec-command (argv-list &optional use-execv-p)
+  "Replace the process with the command ARGV-LIST, searching PATH unless
+USE-EXECV-P is true.  Returns the errno when that fails."
+  ;; The arguments are a list of strings of any kind.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (with-c-argv (aptrs argv-list)
+    (if use-execv-p
+        (%execv (first argv-list) aptrs)
+        (%execvp (first argv-list) aptrs))
+    (errno)))
 
 (declaim (inline c-isspace-p c-isspace-byte-p c-isdigit-p path-separator-p))
 
@@ -1276,6 +1324,22 @@ write(2). Retries EINTR and returns NIL on success or an errno."
   "Encode STRING as UTF-8 and append to *OUT*."
   (out-string string))
 
+(defun out-repeat (byte count)
+  "Append BYTE to *OUT* COUNT times."
+  (declare (type (unsigned-byte 8) byte)
+           (type (integer 0 #.(ash 1 40)) count))
+  ;; The buffer is adjustable.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let* ((buf *out*)
+         (fill (fill-pointer buf))
+         (new (+ fill count)))
+    (when (> new (array-total-size buf))
+      (setf buf (adjust-array buf (max new (* 2 (array-total-size buf)))
+                              :fill-pointer fill)
+            *out* buf))
+    (setf (fill-pointer buf) new)
+    (fill buf byte :start fill :end new)))
+
 (defun flush-output-buffer (&optional (fd 1))
   "Write *OUT* to *OUT-STREAM* (when FD is 1) or FD, resetting *OUT*.
 Returns NIL or an errno."
@@ -1309,6 +1373,28 @@ Returns NIL or an errno."
   "Write formatted diagnostic prefixed by *PROGRAM-NAME* to stderr."
   (apply #'diag-errno nil control args))
 
+(defun read-all-fd (fd)
+  "Return all that can be read from FD, and NIL, or NIL and the errno."
+  (declare (type (signed-byte 32) fd))
+  ;; The buffer is read into through a raw pointer.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((buffer (make-array 65536 :element-type '(unsigned-byte 8)))
+        (fill 0))
+    (declare (type (simple-array (unsigned-byte 8) (*)) buffer)
+             (type fixnum fill))
+    (loop
+      (when (= fill (length buffer))
+        (setf buffer (replace (make-array (* 2 fill)
+                                          :element-type '(unsigned-byte 8))
+                              buffer)))
+      (let ((n (sb-sys:with-pinned-objects (buffer)
+                 (%read fd (sb-sys:sap+ (sb-sys:vector-sap buffer) fill)
+                        (- (length buffer) fill)))))
+        (cond ((plusp n) (incf fill n))
+              ((zerop n) (return (values (subseq buffer 0 fill) nil)))
+              ((/= (errno) sb-posix:eintr)
+               (return (values nil (errno)))))))))
+
 (defun lookup-pwuid (uid)
   "Return (VALUES PASSWD NIL) for UID, (VALUES NIL NIL) if absent, or (VALUES
 NIL ERRNO)."
@@ -1338,6 +1424,14 @@ NIL ERRNO)."
   (handler-case (values (sb-posix:getgrgid gid) nil)
     (sb-posix:syscall-error (e)
       (values nil (sb-posix:syscall-errno e)))))
+
+(defun group-name (gid)
+  "Return (VALUES NAME ERRNO) for the group GID, NAME being NIL if there is
+none."
+  ;; sb-posix boxes alien structs and errno integers.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (multiple-value-bind (group err) (lookup-grgid gid)
+    (values (and group (sb-posix:group-name group)) err)))
 
 (defun lookup-grnam (name)
   "Return (VALUES GROUP NIL) for NAME, (VALUES NIL NIL) if absent, or (VALUES
@@ -1487,6 +1581,20 @@ locale.  The strings hold one byte of the locale's text in each character."
     ("locale" . :locale)
     ("clocale" . :clocale))
   "quoting_style_args and quoting_style_vals of gnulib quotearg.c.")
+
+(defun argmatch-message (problem value option names)
+  "Return GNU's complaint that VALUE is no argument for OPTION.
+
+PROBLEM is :INVALID or :AMBIGUOUS, as ARGMATCH returns it.  NAMES are what is
+valid, each a name or a list of names that mean the same."
+  ;; The values are of any kind.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (format nil "~a argument ~a for '~a'~%Valid arguments are:~
+               ~{~%  - ~{'~a'~^, ~}~}"
+          (if (eq problem :ambiguous) "ambiguous" "invalid")
+          (quote-arg value) option
+          (mapcar (lambda (name) (if (listp name) name (list name)))
+                  names)))
 
 (defun match-quoting-style (string)
   "argmatch on *QUOTING-STYLES*: exact, else a unique prefix match.
@@ -1872,5 +1980,235 @@ have the shell styles quote a name with a colon."
   "gnulib's quotef(): shell-escape quoting, which also quotes a name with a
 colon.  Plain names stay as they are."
   (%quoted-for-message string :shell-escape :colon t))
+
+(defun format-entry (octets quote-style)
+  "Return the environment entry OCTETS, NAME=value, as a byte string.
+
+With a QUOTE-STYLE the name and the value are quoted separately, and an empty
+value stays empty, as printenv and env list the environment."
+  (declare (type (simple-array (unsigned-byte 8) (*)) octets))
+  ;; Positions in vectors of any length.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (if (null quote-style)
+      (byte-string octets)
+      (flet ((quoted (start end)
+               (quote-string octets quote-style start end :escape-space nil)))
+        (let ((eq (position 61 octets))
+              (len (length octets)))
+          (if eq
+              (concatenate 'string
+                           (quoted 0 eq) "="
+                           (if (< (1+ eq) len) (quoted (1+ eq) len) ""))
+              (quoted 0 len))))))
+
+(defun hard-locale-time-p ()
+  "Return true if LC_TIME is a locale other than C and POSIX, as gnulib's
+hard_locale says; C.UTF-8 is one."
+  ;; The locale name is a string of any length.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((before (%setlocale +lc-all+ nil))
+        (name nil))
+    (unwind-protect
+         (progn
+           ;; A name that is not a locale leaves C in force.
+           (%setlocale +lc-all+ "C")
+           (%setlocale +lc-all+ "")
+           (setf name (%setlocale +lc-time+ nil)))
+      (when before
+        (%setlocale +lc-all+ before)))
+    (not (or (null name)
+             (string= name "")
+             (string= name "C")
+             (string= name "POSIX")))))
+
+(defun format-local-time (seconds format)
+  "Return the local time SECONDS after the Unix epoch as strftime writes it
+with FORMAT, or SECONDS in decimal if there is no such calendar time."
+  (declare (type (signed-byte 64) seconds)
+           (type string format))
+  ;; The result is a boxed string.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (sb-alien:with-alien ((time (array sb-alien:long 1))
+                        ;; struct tm is 56 bytes.
+                        (tm (array sb-alien:long 8))
+                        (buffer (array sb-alien:unsigned-char 256)))
+    (let ((time-sap (sb-alien:alien-sap time))
+          (tm-sap (sb-alien:alien-sap tm))
+          (buffer-sap (sb-alien:alien-sap buffer)))
+      (setf (sb-alien:deref time 0) seconds)
+      (%tzset)
+      (if (zerop (sb-sys:sap-int (%localtime-r time-sap tm-sap)))
+          (format nil "~d" seconds)
+          (progn
+            ;; Nothing written leaves the buffer as it was.
+            (setf (sb-alien:deref buffer 0) 0)
+            (%strftime buffer-sap 256 format tm-sap)
+            (sap-byte-string buffer-sap))))))
+
+(defun stop-finalizer-thread ()
+  "Leave the calling thread as the only one, by stopping SBCL's finalizer."
+  ;; The thread is looked up as a boxed object.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  #+sb-thread
+  (sb-int:with-system-mutex (sb-thread::*make-thread-lock*)
+    (when sb-impl::*finalizer-thread*
+      (sb-impl::finalizer-thread-stop))))
+
+(defun fork-single-threaded ()
+  "Fork, leaving the child with only the calling thread.  Returns what
+sb-posix:fork does."
+  ;; sb-posix returns boxed objects.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  ;; SB-POSIX:FORK stops the finalizer thread first and insists that there is
+  ;; one, which there is not in a child made here.
+  #+sb-thread
+  (unless sb-impl::*finalizer-thread*
+    (sb-impl::finalizer-thread-start))
+  (let ((pid (sb-posix:fork)))
+    ;; SBCL starts its finalizer thread again in the child.  A collection it
+    ;; begins as the child calls exec leaves SIGUSR2, which stops threads for
+    ;; GC, pending in the new program, which then dies of it.
+    (when (zerop pid)
+      (stop-finalizer-thread))
+    pid))
+
+(defconstant +sc-nprocessors-onln+ 84)
+
+(declaim (ftype (function () (values (integer 1 1048576) &optional))
+                online-processors))
+
+(defun online-processors ()
+  "Return the number of online processors, at least 1."
+  (let ((n (%sysconf +sc-nprocessors-onln+)))
+    (max 1 (min n 1048576))))
+
+(defun unescape-mount (field)
+  "Return FIELD of /proc/mounts with its octal escapes, such as \\040 for a
+space, put back."
+  (declare (type string field))
+  ;; The result grows one character at a time.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (if (not (find #\\ field))
+      field
+      (coerce
+       (with-output-to-string (out)
+         (loop with i = 0
+               while (< i (length field))
+               do (let ((code (and (char= (char field i) #\\)
+                                   (<= (+ i 4) (length field))
+                                   (parse-integer field :start (1+ i)
+                                                        :end (+ i 4) :radix 8
+                                                        :junk-allowed t))))
+                    (cond (code (write-char (code-char code) out)
+                                (incf i 4))
+                          (t (write-char (char field i) out)
+                             (incf i))))))
+       'simple-string)))
+
+(defun parse-mount-line (line)
+  "Return the device, directory and type of the /proc/mounts LINE, or NIL."
+  (declare (type string line))
+  ;; The fields are strings of any length.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let* ((first (position #\Space line))
+         (second (and first (position #\Space line :start (1+ first))))
+         (third (and second
+                     (or (position #\Space line :start (1+ second))
+                         (length line)))))
+    (when third
+      (values (unescape-mount (subseq line 0 first))
+              (unescape-mount (subseq line (1+ first) second))
+              (subseq line (1+ second) third)))))
+
+;;; File types and struct stat, as Linux has them
+
+(defconstant +s-ifmt+ #xf000)
+(defconstant +s-ififo+ #x1000)
+(defconstant +s-ifchr+ #x2000)
+(defconstant +s-ifdir+ #x4000)
+(defconstant +s-ifblk+ #x6000)
+(defconstant +s-ifreg+ #x8000)
+(defconstant +s-iflnk+ #xa000)
+(defconstant +s-ifsock+ #xc000)
+
+;; x86-64 has a layout of its own; the others here have the generic one, where
+;; only the mode and owners are elsewhere.
+(defconstant +st-mode-offset+ #+x86-64 24 #-x86-64 16)
+(defconstant +st-uid-offset+ #+x86-64 28 #-x86-64 24)
+(defconstant +st-gid-offset+ #+x86-64 32 #-x86-64 28)
+
+(declaim (inline st-dev st-ino st-mode st-uid st-gid st-size
+                 st-atime-sec st-atime-nsec st-mtime-sec st-mtime-nsec))
+;; 64-bit fields are boxed where these are not inlined.
+(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (defun st-dev (status)
+    (declare (type sb-sys:system-area-pointer status))
+    (sb-sys:sap-ref-64 status 0))
+  (defun st-ino (status)
+    (declare (type sb-sys:system-area-pointer status))
+    (sb-sys:sap-ref-64 status 8)))
+
+(defun st-mode (status)
+  (declare (type sb-sys:system-area-pointer status))
+  (sb-sys:sap-ref-32 status +st-mode-offset+))
+(defun st-uid (status)
+  (declare (type sb-sys:system-area-pointer status))
+  (sb-sys:sap-ref-32 status +st-uid-offset+))
+(defun st-gid (status)
+  (declare (type sb-sys:system-area-pointer status))
+  (sb-sys:sap-ref-32 status +st-gid-offset+))
+;; 64-bit fields are boxed where these are not inlined.
+(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (defun st-size (status)
+    (declare (type sb-sys:system-area-pointer status))
+    (sb-sys:signed-sap-ref-64 status 48))
+  (defun st-atime-sec (status)
+    (declare (type sb-sys:system-area-pointer status))
+    (sb-sys:signed-sap-ref-64 status 72))
+  (defun st-atime-nsec (status)
+    (declare (type sb-sys:system-area-pointer status))
+    (sb-sys:signed-sap-ref-64 status 80))
+  (defun st-mtime-sec (status)
+    (declare (type sb-sys:system-area-pointer status))
+    (sb-sys:signed-sap-ref-64 status 88))
+  (defun st-mtime-nsec (status)
+    (declare (type sb-sys:system-area-pointer status))
+    (sb-sys:signed-sap-ref-64 status 96)))
+
+(defmacro with-file-status ((status path &optional (follow-p t)) &body body)
+  "Run BODY with STATUS pointing at the struct stat of the file PATH.
+
+FOLLOW-P asks about what a symbolic link points to.  Returns what BODY does,
+or NIL, leaving the errno, if there is no status."
+  (let ((buffer (gensym "BUFFER-")))
+    `(sb-alien:with-alien ((,buffer (array sb-alien:unsigned-char 256)))
+       (let ((,status (sb-alien:alien-sap ,buffer)))
+         (clear-errno)
+         (when (zerop (if ,follow-p
+                          (%stat ,path ,status)
+                          (%lstat ,path ,status)))
+           ,@body)))))
+
+(defun order-group-ids (rgid egid others)
+  "Return RGID, EGID and those of OTHERS that are neither, as id and groups
+list them."
+  (declare (type list others))
+  ;; Group ids are boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((gids (if (/= egid rgid) (list egid rgid) (list rgid))))
+    (dolist (g others)
+      (when (and (/= g rgid) (/= g egid))
+        (push g gids)))
+    (nreverse gids)))
+
+(defun listing-quoting-style (style fd)
+  "Return how to quote what env and printenv list on FD, or NIL for as it is.
+
+STYLE is the one asked for; without it a terminal gets the environment's."
+  ;; The style is a keyword or NIL.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (when (and (null style) (= (%isatty fd) 1))
+    (setf style (default-quoting-style)))
+  (if (eq style :literal) nil style))
 
 ;;; common.cl ends here

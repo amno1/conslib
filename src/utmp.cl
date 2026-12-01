@@ -238,4 +238,62 @@ and the errno if it could not be read.
               (push (%parse-utmp-record sap) entries)))))
       (values (nreverse entries) errno))))
 
+;;; What who and pinky show of a record
+
+(defun utmp-line-status (line)
+  "Return the status of the terminal that the ut_line LINE names, or NIL.
+
+A line with a space names the device after it."
+  (declare (type string line))
+  ;; sb-posix returns boxed objects.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let* ((space (position #\Space line))
+         (name (if space (subseq line (1+ space)) line)))
+    ;; An empty name would otherwise find /dev itself.
+    (when (plusp (length name))
+      (handler-case
+          (sb-posix:stat (if (char= (char name 0) #\/)
+                             name
+                             (concatenate 'string "/dev/" name)))
+        (sb-posix:syscall-error () nil)))))
+
+;; struct addrinfo on 64-bit Linux: ai_flags comes first, ai_canonname is at
+;; 32, and the whole is 48 bytes.
+(defconstant +addrinfo-size+ 48)
+(defconstant +ai-canonname-offset+ 32)
+(defconstant +ai-canonname+ 2)
+
+(defun %canon-host (host)
+  "The canonical name of HOST, as gnulib's canon_host finds it, or NIL."
+  ;; Pointers and names are boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((hints (make-array +addrinfo-size+ :element-type '(unsigned-byte 8)
+                                           :initial-element 0))
+        (result (make-array 1 :element-type '(unsigned-byte 64)
+                              :initial-element 0)))
+    (setf (aref hints 0) +ai-canonname+)
+    (sb-sys:with-pinned-objects (hints result)
+      (when (zerop (%getaddrinfo host (sb-sys:int-sap 0)
+                                 (sb-sys:vector-sap hints)
+                                 (sb-sys:vector-sap result)))
+        (let ((first (sb-sys:int-sap (aref result 0))))
+          (unwind-protect
+               (sap-byte-string
+                (sb-sys:sap-ref-sap first +ai-canonname-offset+))
+            (%freeaddrinfo first)))))))
+
+(defun split-host (host lookup-p)
+  "Return the machine and the X display, or NIL, of the ut_host HOST.
+
+LOOKUP-P asks for the machine's canonical name."
+  (declare (type string host))
+  ;; The parts are strings of any length.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let* ((colon (position #\: host))
+         (machine (if colon (subseq host 0 colon) host)))
+    (values (if (and lookup-p (plusp (length machine)))
+                (or (%canon-host machine) machine)
+                machine)
+            (and colon (subseq host (1+ colon))))))
+
 ;;; utmp.cl ends here

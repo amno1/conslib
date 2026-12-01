@@ -38,7 +38,6 @@
 
 ;;; Low-level foreign memory & CPU detection
 
-(defconstant +sc-nprocessors-onln+ 84)
 
 (declaim (inline %round-up-64))
 (defun %round-up-64 (n)
@@ -47,8 +46,7 @@
 
 (defun ncpus ()
   "Return the number of online processors (>= 1)."
-  (let ((n (ignore-errors (%sysconf +sc-nprocessors-onln+))))
-    (if (and n (plusp n)) n 1)))
+  (online-processors))
 
 (defvar *max-pool-workers* nil
   "Optional hard cap on background threads in the shared pool.

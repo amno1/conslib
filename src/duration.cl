@@ -17,13 +17,17 @@
 ;;; Commentary:
 
 ;;; Durations as sleep and timeout take them: a C floating point number
-;;; with an optional s, m, h or d suffix, rounded up as gnulib does.
+;;; with an optional s, m, h or d suffix, rounded up as gnulib does, and
+;;; their conversion to a timespec.
 
 ;;; Code:
 
 (in-package :consutils.duration)
 
 (declaim (optimize (speed 3) (safety 1)))
+
+(defconstant +time-t-max+ +long-max+)
+(defconstant +time-t-min+ (- -1 +long-max+))
 
 ;; C's DBL_EPSILON.  DOUBLE-FLOAT-EPSILON is about half of it.
 (defconstant +dbl-epsilon+ (scale-float 1.0d0 -52))
@@ -35,6 +39,9 @@
                 dtimespec-bound)
          (ftype (function (string) (values double-float fixnum errno &optional))
                 %cl-strtod)
+         (ftype (function (double-float)
+                         (values s64 (signed-byte 32) &optional))
+                dtotimespec)
          (ftype (function (character)
                           (values (or null (integer 1 86400)) &optional))
                 %suffix-multiplier)
@@ -145,6 +152,26 @@
     ;; Rounded up again even where there is nothing to multiply, as GNU does.
     (and multiplier
          (dtimespec-bound (* seconds (float multiplier 0.0d0)) 0))))
+
+(defun dtotimespec (sec)
+  "Return SEC as (values tv_sec tv_nsec), rounded up and kept in range."
+  ;; The seconds are returned as boxed words.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (%with-traps-masked
+    (cond
+      ((not (< (float +time-t-min+ 0.0d0) sec))
+       (values +time-t-min+ 0))
+      ((not (< sec 9223372036854775808.0d0))
+       (values +time-t-max+ 999999999))
+      (t
+       (let* ((s (truncate sec))
+              (frac (* 1000000000.0d0 (- sec (float s 0.0d0))))
+              (ns (truncate frac)))
+         (when (< (float ns 0.0d0) frac)
+           (incf ns))
+         (incf s (floor ns 1000000000))
+         (setf ns (mod ns 1000000000))
+         (values s ns))))))
 
 (defun parse-duration (arg)
   "Seconds meant by ARG, written NUMBER[SUFFIX], or NIL if it is invalid."

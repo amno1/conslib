@@ -40,7 +40,9 @@
                  %dlopen %dlsym
                  %sigemptyset %sigfillset %sigaddset %sigdelset
                  %sigismember %sigprocmask %sigaction
-                 %setlocale %localeconv %tzset %localtime-r %strftime %strtod
+                 %openat %fstatat %fdopendir %readdir %closedir
+                 %setlocale %localeconv %tzset %fnmatch %localtime-r %strftime
+                 %strtod
                  %tee %poll %errno-location %aligned-alloc
                  %sigrtmin %sigrtmax %sigwaitinfo %signal %raise
                  %timer-create %timer-settime %timer-delete %prctl2
@@ -62,6 +64,28 @@
     (path sb-alien:c-string)
     (flags sb-alien:int)
     (mode sb-alien:unsigned-int))
+
+  (sb-alien:define-alien-routine ("openat" %openat) sb-alien:int
+    (dirfd sb-alien:int)
+    (path sb-alien:c-string)
+    (flags sb-alien:int))
+
+  (sb-alien:define-alien-routine ("fstatat" %fstatat) sb-alien:int
+    (dirfd sb-alien:int)
+    (path sb-alien:c-string)
+    (status sb-sys:system-area-pointer)
+    (flags sb-alien:int))
+
+  (sb-alien:define-alien-routine ("fdopendir" %fdopendir)
+      sb-sys:system-area-pointer
+    (fd sb-alien:int))
+
+  (sb-alien:define-alien-routine ("readdir" %readdir)
+      sb-sys:system-area-pointer
+    (dir sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("closedir" %closedir) sb-alien:int
+    (dir sb-sys:system-area-pointer))
 
   (sb-alien:define-alien-routine ("close" %close) sb-alien:int
     (fd sb-alien:int))
@@ -92,6 +116,10 @@
   ;; Process, execution, system, and dynamic-loading bindings
   (sb-alien:define-alien-routine ("execvp" %execvp) sb-alien:int
     (file sb-alien:c-string)
+    (argv sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("execv" %execv) sb-alien:int
+    (path sb-alien:c-string)
     (argv sb-sys:system-area-pointer))
 
   (sb-alien:define-alien-routine ("sysconf" %sysconf) sb-alien:long
@@ -165,6 +193,11 @@
 
   (sb-alien:define-alien-routine ("tzset" %tzset) sb-alien:void)
 
+  (sb-alien:define-alien-routine ("fnmatch" %fnmatch) sb-alien:int
+    (pattern sb-sys:system-area-pointer)
+    (string sb-sys:system-area-pointer)
+    (flags sb-alien:int))
+
   (sb-alien:define-alien-routine ("localtime_r" %localtime-r)
       sb-sys:system-area-pointer
     (timep sb-sys:system-area-pointer)
@@ -175,6 +208,55 @@
     (max sb-alien:unsigned-long)
     (format sb-alien:c-string)
     (tm sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("gethostid" %gethostid) sb-alien:long)
+
+  (sb-alien:define-alien-routine ("euidaccess" %euidaccess) sb-alien:int
+    (pathname sb-alien:c-string)
+    (mode sb-alien:int))
+
+  (sb-alien:define-alien-routine ("strcoll" %strcoll) sb-alien:int
+    (s1 sb-alien:c-string)
+    (s2 sb-alien:c-string))
+
+  (sb-alien:define-alien-routine ("getlogin" %getlogin) sb-alien:c-string)
+
+  (sb-alien:define-alien-routine ("getpriority" %getpriority) sb-alien:int
+    (which sb-alien:int)
+    (who sb-alien:unsigned-int))
+
+  (sb-alien:define-alien-routine ("setpriority" %setpriority) sb-alien:int
+    (which sb-alien:int)
+    (who sb-alien:unsigned-int)
+    (prio sb-alien:int))
+
+  (sb-alien:define-alien-routine ("sched_getaffinity" %sched-getaffinity)
+      sb-alien:int
+    (pid sb-alien:int)
+    (size sb-alien:unsigned-long)
+    (mask sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("sched_getscheduler" %sched-getscheduler)
+      sb-alien:int
+    (pid sb-alien:int))
+
+  (sb-alien:define-alien-routine ("pathconf" %pathconf) sb-alien:long
+    (path sb-alien:c-string)
+    (name sb-alien:int))
+
+  (sb-alien:define-alien-routine ("mbrlen" %mbrlen) sb-alien:unsigned-long
+    (s sb-sys:system-area-pointer)
+    (n sb-alien:unsigned-long)
+    (ps sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("getaddrinfo" %getaddrinfo) sb-alien:int
+    (node sb-alien:c-string)
+    (service sb-sys:system-area-pointer)
+    (hints sb-sys:system-area-pointer)
+    (result sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("freeaddrinfo" %freeaddrinfo) sb-alien:void
+    (list sb-sys:system-area-pointer))
 
   (sb-alien:define-alien-routine ("strtod" %strtod) sb-alien:double-float
     (nptr sb-sys:system-area-pointer)

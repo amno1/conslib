@@ -35,4 +35,6 @@
                 :serial t
                 :components ((src "packages")
                              (src "ffi")
-                             (src "common")))))
+                             (src "common")
+                             (src "signals")
+                             (src "time-format")))))
