@@ -54,12 +54,14 @@
   `(sb-sys:int-sap 0))
 
 (defun alloc-pages (size)
-  "Allocate SIZE bytes rounded up to +PAGE-SIZE+, page-aligned.
+  "Allocate SIZE bytes, at least one page, rounded up to +PAGE-SIZE+ and
+   page-aligned.
    Release with %FREE."
   (declare (type fixnum size))
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((sap (%aligned-alloc +page-size+
-                             (* +page-size+ (ceiling size +page-size+)))))
+                             (* +page-size+
+                                (max 1 (ceiling size +page-size+))))))
     (when (zerop (sb-sys:sap-int sap))
       (error "out of memory"))
     sap))
@@ -83,13 +85,14 @@
 
 (defun repeat-pattern (sap pattern-size buffer-size)
   "Fill the BUFFER-SIZE bytes at SAP with copies of its first
-   PATTERN-SIZE bytes, doubling the filled part each time."
+   PATTERN-SIZE bytes, doubling the filled part each time.  Without a
+   pattern nothing is written."
   (declare (type sb-sys:system-area-pointer sap)
            (type fixnum pattern-size buffer-size))
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((filled pattern-size))
     (declare (type fixnum filled))
-    (loop while (< filled buffer-size)
+    (loop while (< 0 filled buffer-size)
           do (let ((chunk (min filled (- buffer-size filled))))
                (declare (type fixnum chunk))
                (sb-kernel:system-area-ub8-copy sap 0 sap filled chunk)

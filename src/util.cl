@@ -69,8 +69,17 @@ error."
 (defun out-push-string (s)
   "Append characters of S (low 8 bits) to the stdout buffer."
   (with-cstrings (s)
-    (loop for ch across s
-          do (out-push-byte (char-code ch)))))
+    (let ((buffer *out-buf*)
+          (pos *out-pos*))
+      (declare (type fixnum pos))
+      (loop for ch across s
+            do (setf (aref buffer pos) (ldb (byte 8 0) (char-code ch)))
+               (incf pos)
+               (when (= pos +out-buf-size+)
+                 (setf *out-pos* pos)
+                 (out-flush)
+                 (setf pos 0)))
+      (setf *out-pos* pos))))
 
 
 ;;; C-locale quoting
@@ -128,15 +137,11 @@ or :OVERFLOW."
           (let ((val 0))
             (cond
               ((= i digit-start)
-               (if (and (= radix 8) (> digit-start 0)
-                        (char= (char str (1- digit-start)) #\0))
-                   ;; lone "0" consumed as radix prefix!
-                   (setf val 0)
-                   (progn
-                     (when (or (>= i len)
-                               (not (find (char str i) suffixes-allowed)))
-                       (return-from %parse-xstrtoul-base0 (values 0 :invalid)))
-                     (setf val 1))))
+               ;; A suffix on its own counts one of it.
+               (when (or (>= i len)
+                         (not (find (char str i) suffixes-allowed)))
+                 (return-from %parse-xstrtoul-base0 (values 0 :invalid)))
+               (setf val 1))
               (t
                (setf val
                      (parse-integer str :start digit-start :end i :radix radix))
@@ -167,15 +172,11 @@ or :OVERFLOW."
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (multiple-value-bind (val err) (%parse-xstrtoul-base0 s "bB")
     (cond
-      ((eq err :overflow)
-       (out-flush)
-       (diag-errno +eoverflow+ "invalid integer argument: ~a" (quote-arg s))
-       (maybe-exit +exit-failure+))
-      (err
+      ((and err (not (eq err :overflow)))
        (out-flush)
        (diag "invalid integer argument: ~a" (quote-arg s))
        (maybe-exit +exit-failure+))
-      ((> val maxval)
+      ((or err (> val maxval))
        (out-flush)
        (diag-errno +eoverflow+ "invalid integer argument: ~a" (quote-arg s))
        (maybe-exit +exit-failure+))

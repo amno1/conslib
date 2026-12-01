@@ -41,8 +41,10 @@
   (request sb-alien:unsigned-long)
   (argp sb-sys:system-area-pointer))
 
-(declaim (ftype (function (t) (values boolean &optional)) isatty-p)
-         (ftype (function (t) (values (or null (unsigned-byte 16))
+(declaim (ftype (function ((signed-byte 32)) (values boolean &optional))
+                isatty-p)
+         (ftype (function ((signed-byte 32))
+                         (values (or null (unsigned-byte 16))
                                       (or null (unsigned-byte 16))
                                       (or null errno)
                                       &optional))
@@ -58,29 +60,20 @@
 (defun get-window-size (fd)
   "Return (values rows cols nil) or (values nil nil errno)."
   (declare (type (signed-byte 32) fd))
-  (let ((wbuf (make-array (the (integer 8 64) *sizeof-winsize*)
-                          :element-type '(unsigned-byte 8)
-                          :initial-element 0)))
-    (sb-sys:with-pinned-objects (wbuf)
-      (clear-errno)
-      (if (= (%ioctl-ptr fd +tiocgwinsz+ (sb-sys:vector-sap wbuf)) 0)
-          (values (logior (aref wbuf 0) (ash (aref wbuf 1) 8))
-                  (logior (aref wbuf 2) (ash (aref wbuf 3) 8))
-                  nil)
-          (values nil nil (errno))))))
+  ;; struct winsize is four unsigned shorts.
+  (sb-alien:with-alien ((size (array sb-alien:unsigned-short 4)))
+    (clear-errno)
+    (if (= (%ioctl-ptr fd +tiocgwinsz+ (sb-alien:alien-sap size)) 0)
+        (values (sb-alien:deref size 0) (sb-alien:deref size 1) nil)
+        (values nil nil (errno)))))
 
 (defun %xstrtol-columns (s)
   "Parse positive integer column count <= +INT-MAX+ from S, or NIL."
   (with-cstrings (s)
-    (let ((len (length s))
-          (i 0))
-      (loop while (and (< i len) (c-isspace-p (char s i)))
-            do (incf i))
-      (when (or (= i len) (char= (char s i) #\-))
-        (return-from %xstrtol-columns nil))
-      (multiple-value-bind (val err) (%parse-xstrtoul-base0 s "")
-        (when (and (null err) (plusp val) (<= val +int-max+))
-          (the (unsigned-byte 32) val))))))
+    ;; The parser skips blanks and refuses a minus sign by itself.
+    (multiple-value-bind (val err) (%parse-xstrtoul-base0 s "")
+      (when (and (null err) (plusp val) (<= val +int-max+))
+        (the (unsigned-byte 32) val)))))
 
 (defun screen-columns ()
   "Return current terminal width in columns from fd 1 winsize, COLUMNS, or 80."

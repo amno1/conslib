@@ -26,7 +26,8 @@
 (declaim (optimize (speed 3) (safety 1)))
 
 (defconstant +lc-numeric+ 1)
-(defconstant +dbl-epsilon+ double-float-epsilon)
+;; C's DBL_EPSILON.  DOUBLE-FLOAT-EPSILON is about half of it.
+(defconstant +dbl-epsilon+ (scale-float 1.0d0 -52))
 (defconstant +dbl-true-min+ least-positive-double-float)
 
 (declaim (ftype (function (double-float) (values boolean &optional))
@@ -36,7 +37,7 @@
          (ftype (function (string) (values double-float fixnum errno &optional))
                 %cl-strtod)
          (ftype (function (character)
-                          (values (or null (integer 1 604800)) &optional))
+                          (values (or null (integer 1 86400)) &optional))
                 %suffix-multiplier)
          (ftype (function (string) (values (or null double-float) &optional))
                 parse-duration))
@@ -85,7 +86,7 @@
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((saved (%setlocale +lc-numeric+ nil)))
     (%setlocale +lc-numeric+ "C")
-    (multiple-value-prog1 (%strtod-at base)
+    (unwind-protect (%strtod-at base)
       (when saved
         (%setlocale +lc-numeric+ saved)))))
 
@@ -139,11 +140,12 @@
            (type fixnum index))
   ;; The duration is returned boxed.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (case (- (length str) index)
-    (0 seconds)
-    (1 (let ((multiplier (%suffix-multiplier (char str index))))
-         (and multiplier
-              (dtimespec-bound (* seconds (float multiplier 0.0d0)) 0))))))
+  (let ((multiplier (case (- (length str) index)
+                      (0 1)
+                      (1 (%suffix-multiplier (char str index))))))
+    ;; Rounded up again even where there is nothing to multiply, as GNU does.
+    (and multiplier
+         (dtimespec-bound (* seconds (float multiplier 0.0d0)) 0))))
 
 (defun parse-duration (arg)
   "Seconds meant by ARG, written NUMBER[SUFFIX], or NIL if it is invalid."

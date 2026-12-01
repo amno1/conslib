@@ -28,10 +28,14 @@
 (deftype cstring () 'sb-kernel:simple-character-string)
 (deftype errno () '(signed-byte 32))
 
-(declaim (special *program-name*))
+;;; Seconds from 1900-01-01, where universal time starts, to 1970-01-01.
+(defconstant +unix-to-universal+ 2208988800)
 
 (defvar *invocation-name* "consutils"
   "Raw argv[0]: the name used in usage diagnostics.")
+
+(defvar *program-name* "consutils"
+  "argv[0] without its directory: the prefix of ordinary diagnostics.")
 
 (defvar *usage-exit-code* 1
   "Default exit status for USAGE-FAILURE.")
@@ -57,7 +61,7 @@ This is free software: you are free to change and redistribute it.
 There is NO WARRANTY, to the extent permitted by law.
 ")
 
-(defun initialize-program-name (&optional (default "nohup"))
+(defun initialize-program-name (&optional (default "consutils"))
   "Set *program-name* and *invocation-name* from argv[0], falling back to
 DEFAULT."
   (let* ((argv0 (first sb-ext:*posix-argv*))
@@ -80,32 +84,35 @@ program has to pass them on as they are.  Use it at top level."
   "True when the program was started with SIGPIPE ignored.")
 
 (defun %read-proc-status ()
-  "Return the start of /proc/self/status, or NIL.
+  "Return the contents of /proc/self/status, or NIL.
 
 Only calls that already work during SBCL's startup are used here."
   ;; The buffer address is a raw word.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((fd (sb-unix:unix-open "/proc/self/status" sb-unix:o_rdonly 0))
-        (buf (make-array 4096 :element-type '(unsigned-byte 8))))
+        (buf (make-array 4096 :element-type '(unsigned-byte 8)))
+        (chunks '()))
     (when fd
-      (let ((n (sb-sys:with-pinned-objects (buf)
-                 (sb-unix:unix-read fd (sb-sys:vector-sap buf) (length buf)))))
-        (sb-unix:unix-close fd)
-        (when n
-          (map 'string #'code-char (subseq buf 0 n)))))))
+      ;; The list of groups can be long, and SigIgn comes after it.
+      (loop for n = (sb-sys:with-pinned-objects (buf)
+                      (sb-unix:unix-read fd (sb-sys:vector-sap buf)
+                                         (length buf)))
+            while (and n (plusp n))
+            do (push (map 'string #'code-char (subseq buf 0 n)) chunks))
+      (sb-unix:unix-close fd)
+      (apply #'concatenate 'string (nreverse chunks)))))
 
 (defun %sigpipe-ignored-p ()
   "True when SIGPIPE is ignored now."
   ;; The text is of unknown length.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let* ((text (%read-proc-status))
-         (at (and text (search "SigIgn:" text))))
-    (when at
-      (let* ((start (position-if (lambda (c) (digit-char-p c 16))
-                                 text :start (+ at 7)))
-             (mask (parse-integer text :start start :radix 16
-                                       :junk-allowed t)))
-        (logbitp (1- sb-unix:sigpipe) mask)))))
+         (at (and text (search "SigIgn:" text)))
+         (start (and at (position-if (lambda (c) (digit-char-p c 16))
+                                     text :start (+ at 7)))))
+    (when start
+      (logbitp (1- sb-unix:sigpipe)
+               (parse-integer text :start start :radix 16 :junk-allowed t)))))
 
 (defun %note-sigpipe (set-up-signals)
   "Record the inherited SIGPIPE setting, then call SET-UP-SIGNALS."
@@ -157,9 +164,7 @@ The program reads names as bytes."
             '((restore-sigpipe)))
         (initialize-program-name ,name)
         ,@(when (and inv-sym (not (eq inv-sym '*invocation-name*)))
-            `((let ((argv0 (first sb-ext:*posix-argv*)))
-                (setf ,inv-sym
-                      (if (and argv0 (plusp (length argv0))) argv0 ,name)))))
+            `((setf ,inv-sym *invocation-name*)))
         (let ((*usage-exit-code* ,usage-exit-code)
               (*usage-prefix* ,usage-prefix)
               (*usage-help-name* ,usage-help-name))
@@ -227,14 +232,20 @@ expects it."
     (cond (err (diag-errno err "write error") 1)
           (t 0))))
 
-(defun %quoted-for-message (name style)
-  "Return NAME quoted in STYLE, in the form messages take names."
+(defun %quoted-for-message (name style &key colon)
+  "Return NAME quoted in STYLE, in the form messages take names.  COLON is as
+for QUOTE-STRING."
   (declare (type string name)
            (type keyword style))
   ;; The result is a boxed string.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((octets (string-bytes (quote-string (system-octets name) style))))
-    (system-string octets (length octets))))
+  (let ((quoted (quote-string (system-octets name) style 0 nil
+                              :colon colon)))
+    ;; Names read as bytes need no second conversion.
+    (if (%byte-names-p)
+        quoted
+        (let ((octets (string-bytes quoted)))
+          (system-string octets (length octets))))))
 
 (defun %default-quoting-style ()
   "The style used on a terminal when none was given: $QUOTING_STYLE if it
@@ -332,6 +343,13 @@ those asked for are decoded."
          (lambda (c) (code-char (ldb (byte 8 0) (char-code c))))
          string)))
 
+(defun free-c-argv (ptrs bufs)
+  "Free foreign buffers allocated by ALLOC-C-ARGV."
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (dolist (b bufs)
+    (sb-alien:free-alien b))
+  (sb-alien:free-alien ptrs))
+
 (defun alloc-c-argv (strings &optional (external-format :latin-1))
   "Allocate a NULL-terminated C string array from STRINGS.
 Returns (VALUES PTRS-ALIEN PTRS-SAP BUFS)."
@@ -340,22 +358,24 @@ Returns (VALUES PTRS-ALIEN PTRS-SAP BUFS)."
   (let* ((n (length strings))
          (ptrs (sb-alien:make-alien sb-sys:system-area-pointer (1+ n)))
          (bufs nil))
-    (loop for s in strings
-          for i of-type fixnum from 0
-          for buf = (sb-alien:make-alien-string
-                     (if (eq external-format :latin-1) (%low-bytes s) s)
-                     :external-format external-format)
-          do (push buf bufs)
-             (setf (sb-alien:deref ptrs i) (sb-alien:alien-sap buf)))
-    (setf (sb-alien:deref ptrs n) (sb-sys:int-sap 0))
+    (let ((done nil))
+      (unwind-protect
+           (progn
+             (loop for s in strings
+                   for i of-type fixnum from 0
+                   for buf = (sb-alien:make-alien-string
+                              (if (eq external-format :latin-1)
+                                  (%low-bytes s)
+                                  s)
+                              :external-format external-format)
+                   do (push buf bufs)
+                      (setf (sb-alien:deref ptrs i) (sb-alien:alien-sap buf)))
+             (setf (sb-alien:deref ptrs n) (sb-sys:int-sap 0)
+                   done t))
+        ;; A string that cannot be encoded leaves the others to be freed.
+        (unless done
+          (free-c-argv ptrs bufs))))
     (values ptrs (sb-alien:alien-sap ptrs) bufs)))
-
-(defun free-c-argv (ptrs bufs)
-  "Free foreign buffers allocated by ALLOC-C-ARGV."
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (dolist (b bufs)
-    (sb-alien:free-alien b))
-  (sb-alien:free-alien ptrs))
 
 (defmacro with-c-argv
     ((sap-var strings &optional (external-format :latin-1)) &body body)
@@ -368,7 +388,7 @@ exit."
        (unwind-protect (progn ,@body)
          (free-c-argv ,ptrs ,bufs)))))
 
-(declaim (inline c-isspace-p c-isdigit-p path-separator-p))
+(declaim (inline c-isspace-p c-isspace-byte-p c-isdigit-p path-separator-p))
 
 ;; None of the built-ins does what C does.  DIGIT-CHAR-P also accepts digits
 ;; outside ASCII, SB-UNICODE:WHITESPACE-P also accepts NEL and the no-break
@@ -378,6 +398,11 @@ exit."
   (declare (type character c))
   (let ((code (char-code c)))
     (or (= code 32) (and (>= code 9) (<= code 13)))))
+
+(defun c-isspace-byte-p (b)
+  "True if byte B is ASCII whitespace, as C-ISSPACE-P is for characters."
+  (declare (type (unsigned-byte 8) b))
+  (or (= b 32) (<= 9 b 13)))
 
 (defun c-isdigit-p (c)
   "True if character C is an ASCII decimal digit."
@@ -406,21 +431,37 @@ exit."
   (with-cstrings (string)
     (sb-ext:string-to-octets string :external-format :utf-8)))
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun %ascii-set (characters)
+    "A bit for each of the 128 ASCII codes, set for those of CHARACTERS."
+    ;; Run once, while compiling.
+    (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+    (let ((set (make-array 128 :element-type 'bit :initial-element 0)))
+      (loop for c across characters
+            do (setf (sbit set (char-code c)) 1))
+      set))
+
+  (declaim (inline %ascii-member-p))
+  (defun %ascii-member-p (code set)
+    "True if CODE is in SET, as made by %ASCII-SET."
+    (declare (type (and fixnum unsigned-byte) code)
+             (type (simple-bit-vector 128) set))
+    (and (< code 128) (= (sbit set code) 1))))
+
+(declaim (type (simple-bit-vector 128) +shell-safe-chars+
+               +shell-special-bytes+))
+
 (defparameter +shell-safe-chars+
-  (let ((table (make-hash-table :test #'eq)))
-    (loop for c across (concatenate 'string
-                                    "abcdefghijklmnopqrstuvwxyz"
-                                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                                    "0123456789-_./,:@%+=")
-          do (setf (gethash c table) t))
-    table))
+  #.(consutils.common::%ascii-set
+     (concatenate 'string "abcdefghijklmnopqrstuvwxyz"
+                  "ABCDEFGHIJKLMNOPQRSTUVWXYZ" "0123456789-_./,:@%+=")))
 
 (defun needs-shell-quote-p (s)
   "Return T if S requires shell quoting."
   (with-cstrings (s)
     (or (zerop (length s))
         (loop for c across s
-              unless (gethash c +shell-safe-chars+)
+              unless (%ascii-member-p (char-code c) +shell-safe-chars+)
                 return t))))
 
 (defun quote-auto (s)
@@ -436,87 +477,11 @@ exit."
           (write-char #\' out))
         s)))
 
-(defun %plain-name-char-p (c)
-  (declare (type character c))
-  (let ((code (char-code c)))
-    (or (<= 48 code 57) (<= 65 code 90) (<= 97 code 122)
-        (find c "+,-./%@_#{}~")
-        (> code 127))))
-
-(defun %control-char-p (c)
-  (declare (type character c))
-  (let ((code (char-code c)))
-    (or (< code 32) (= code 127))))
-
-(defun %write-in-quotes (name out)
-  "Write NAME to OUT between single quotes."
-  (declare (type cstring name))
-  (write-char #\' out)
-  (loop for c across name
-        do (if (char= c #\')
-               (write-string "'\\''" out)
-               (write-char c out)))
-  (write-char #\' out))
-
-(defun %write-control-escape (c out)
-  "Write to OUT the escape for the control character C."
-  (declare (type character c))
-  (case c
-    (#\Bel (write-string "\\a" out))
-    (#\Backspace (write-string "\\b" out))
-    (#\Tab (write-string "\\t" out))
-    (#\Newline (write-string "\\n" out))
-    (#\Vt (write-string "\\v" out))
-    (#\Page (write-string "\\f" out))
-    (#\Return (write-string "\\r" out))
-    (t (format out "\\~3,'0o" (char-code c)))))
-
-(defun %write-ansi-quoted (name out)
-  "Write NAME to OUT in quotes, its control characters inside $'...'."
-  (declare (type cstring name))
-  (write-char #\' out)
-  (loop with dollar = nil
-        for c across name
-        do (cond
-             ((%control-char-p c)
-              (unless dollar
-                (write-string "'$'" out)
-                (setf dollar t))
-              (%write-control-escape c out))
-             (t
-              (when dollar
-                (write-string "''" out)
-                (setf dollar nil))
-              (if (char= c #\')
-                  (write-string "'\\''" out)
-                  (write-char c out)))))
-  (write-char #\' out))
-
-(defun %plain-name-p (name)
-  "Return true if NAME, which is not empty, needs no quotes."
-  (declare (type cstring name))
-  (and (not (find (char name 0) "~#"))
-       (every #'%plain-name-char-p name)))
-
-(defun %double-quotable-p (name)
-  "Return true if NAME has a single quote and can go between double quotes."
-  (declare (type cstring name))
-  (and (find #\' name)
-       (notany (lambda (c) (find c "\"$`\\")) name)))
-
 (defun quote-name (name)
   "Quote NAME the way GNU programs print file names in diagnostics."
   (declare (type string name))
-  (with-cstrings (name)
-    (cond
-      ((zerop (length name)) "''")
-      ((%plain-name-p name) name)
-      ((some #'%control-char-p name)
-       (with-output-to-string (out)
-         (%write-ansi-quoted name out)))
-      ((%double-quotable-p name) (concatenate 'string "\"" name "\""))
-      (t (with-output-to-string (out)
-           (%write-in-quotes name out))))))
+  ;; gnulib's quotef(), which also quotes a name with a colon.
+  (cstr (%quoted-for-message name :shell-escape :colon t)))
 
 (declaim
  (ftype (function (string) (values fixnum fixnum &optional)) base-name-range)
@@ -581,6 +546,22 @@ slashes excluded, or (0, 1) for all-slash names and (0, 0) for empty."
                           (values t (or null cstring) &optional))
                 match-long-option-arg))
 
+(defun %matching-options (name options key)
+  "Return the entry of OPTIONS called NAME, if there is one, and else those
+whose names start with it, in order."
+  (declare (type cstring name)
+           (type list options))
+  ;; KEY is dynamic.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((matches '()))
+    (dolist (entry options (values nil (nreverse matches)))
+      (let ((full (cstr (funcall key entry))))
+        (when (and (<= (length name) (length full))
+                   (string= name full :end2 (length name)))
+          (when (= (length name) (length full))
+            (return (values entry nil)))
+          (push entry matches))))))
+
 (defun match-long-option (name options &key (key #'first) fail equiv diag-arg)
   "Resolve possibly-abbreviated long option NAME against OPTIONS.
 KEY maps each entry to its option name string. Returns the matched entry, or
@@ -589,38 +570,31 @@ with glibc getopt_long-compatible format string and arguments."
   ;; Option tables, callbacks, and error format arguments are dynamic.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (with-cstrings (name)
-    (let ((exact (find-if (lambda (e) (string= name (cstr (funcall key e))))
-                          options)))
+    (multiple-value-bind (exact matches) (%matching-options name options key)
       (or exact
-          (let ((matches (remove-if-not
-                          (lambda (e)
-                            (let ((full (cstr (funcall key e))))
-                              (and (<= (length name) (length full))
-                                   (string= name full :end2 (length name)))))
-                          options)))
-            (cond
-              ((null matches)
-               (when fail
-                 (if diag-arg
-                     (funcall fail "unrecognized option '~a'" diag-arg)
-                     (funcall fail "unrecognized option '--~a'" name)))
-               nil)
-              ((and (cdr matches)
-                    (or (null equiv)
-                        (notevery (lambda (m) (funcall equiv (first matches) m))
-                                  (cdr matches))))
-               (when fail
-                 (if diag-arg
-                     (funcall fail
-                              "option '~a' is ambiguous; ~
-                               possibilities:~{ '--~a'~}"
-                              diag-arg (mapcar key matches))
-                     (funcall fail
-                              "option '--~a' is ambiguous; ~
-                               possibilities:~{ '--~a'~}"
-                              name (mapcar key matches))))
-               nil)
-              (t (first matches))))))))
+          (cond
+            ((null matches)
+             (when fail
+               (if diag-arg
+                   (funcall fail "unrecognized option '~a'" diag-arg)
+                   (funcall fail "unrecognized option '--~a'" name)))
+             nil)
+            ((and (cdr matches)
+                  (or (null equiv)
+                      (notevery (lambda (m) (funcall equiv (first matches) m))
+                                (cdr matches))))
+             (when fail
+               (if diag-arg
+                   (funcall fail
+                            "option '~a' is ambiguous; ~
+                             possibilities:~{ '--~a'~}"
+                            diag-arg (mapcar key matches))
+                   (funcall fail
+                            "option '--~a' is ambiguous; ~
+                             possibilities:~{ '--~a'~}"
+                            name (mapcar key matches))))
+             nil)
+            (t (first matches)))))))
 
 (defun match-long-option-arg (name options &key (key #'first)
                                               (has-arg #'second)
@@ -742,14 +716,17 @@ INLINE-VALUE is what followed an = sign, or NIL."
                  (if (functionp long) (funcall long) long)
                  :equiv (gnu-scan-equiv scan)
                  :diag-arg (when (gnu-scan-diag-long-arg-p scan) arg)
-                 :fail (gnu-scan-fail scan)))
-         ;; Entries are (NAME KEY) or (NAME ARG-MODE KEY).
-         (has-mode (cddr entry))
-         (key (if has-mode (third entry) (second entry)))
-         (value (%long-option-value
-                 scan entry (when has-mode (second entry))
-                 (and equals (subseq arg (1+ equals))))))
-    (%scan-option scan key value (first entry))))
+                 :fail (gnu-scan-fail scan))))
+    ;; The failure function may return.
+    (unless entry
+      (return-from %scan-long nil))
+    ;; Entries are (NAME KEY) or (NAME ARG-MODE KEY).
+    (let* ((has-mode (cddr entry))
+           (key (if has-mode (third entry) (second entry)))
+           (value (%long-option-value
+                   scan entry (when has-mode (second entry))
+                   (and equals (subseq arg (1+ equals))))))
+      (%scan-option scan key value (first entry)))))
 
 (defun %short-position (scan char)
   "Return where the short option CHAR is in SCAN's optstring, or NIL."
@@ -803,7 +780,11 @@ POSITION is where the option is in SCAN's optstring."
                     (funcall invalid char)
                     (%scan-fail scan "invalid option -- '~c'" char))))
              ((%colon-at-p (gnu-scan-short scan) (1+ position))
-              (%scan-option scan char (%short-value scan arg i position) char)
+              (let ((value (%short-value scan arg i position)))
+                ;; None for a required argument means the scan failed.
+                (when (or value
+                          (%colon-at-p (gnu-scan-short scan) (+ position 2)))
+                  (%scan-option scan char value char)))
               (return))
              (t (%scan-option scan char nil char)))))
 
@@ -987,9 +968,6 @@ program that takes no other options.  FAIL reports a bad option."
     (#\\ #.(char-code #\\))
     (#\" #.(char-code #\"))))
 
-(defvar *program-name* "consutils"
-  "argv[0] without its directory: the prefix of ordinary diagnostics.")
-
 (declaim (type (or null stream) *out-stream*))
 (defvar *out-stream* nil)
 
@@ -1051,6 +1029,27 @@ EXIT-ERROR."
       (dotimes (i n vec)
         (setf (aref vec i) (ldb (byte 8 0) (char-code (char string i))))))))
 
+(defun %write-vector (fd octets start end)
+  "Write the bytes of OCTETS from START to END to FD; NIL or an errno."
+  (declare (type errno fd)
+           (type (vector (unsigned-byte 8)) octets)
+           (type (integer 0 #.(ash 1 40)) start end))
+  ;; A vector with a fill pointer is written from the one it is made of.
+  (sb-kernel:with-array-data ((bytes octets) (from start) (to end))
+    (declare (type (simple-array (unsigned-byte 8) (*)) bytes))
+    (sb-sys:with-pinned-objects (bytes)
+      (let ((sap (sb-sys:vector-sap bytes))
+            (done from))
+        (declare (type (integer 0 #.(ash 1 41)) done))
+        (loop while (< done to)
+              do (let ((w (the fixnum (%write fd (sb-sys:sap+ sap done)
+                                              (- to done)))))
+                   (cond ((> w 0) (incf done (the (integer 1 #.(ash 1 40)) w)))
+                         ((= w 0) (return-from %write-vector sb-posix:enospc))
+                         ((= (errno) sb-posix:eintr))
+                         (t (return-from %write-vector (errno))))))
+        nil))))
+
 (defun write-all (fd data &optional (start 0) end out-stream)
   "Write DATA[START..END) to OUT-STREAM (or *OUT-STREAM* when FD=1), else FD
 via write(2). DATA may be an octet vector or a string (encoded as UTF-8 bytes).
@@ -1059,34 +1058,23 @@ Retries EINTR and returns NIL on success or an errno."
            (type (integer 0 #.(ash 1 40)) start)
            (type (or null (integer 0 #.(ash 1 40))) end)
            (type (or null stream) out-stream))
+  ;; A character stream is fed from a vector that may have a fill pointer.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let* ((octets (etypecase data
-                   ((simple-array (unsigned-byte 8) (*)) data)
                    (string (to-octets data))
-                   ((vector (unsigned-byte 8))
-                    (coerce data '(simple-array (unsigned-byte 8) (*))))))
+                   ((vector (unsigned-byte 8)) data)))
          (end (or end (length octets)))
          (stream (or out-stream (and (= fd 1) *out-stream*))))
-    (declare (type (simple-array (unsigned-byte 8) (*)) octets)
+    (declare (type (vector (unsigned-byte 8)) octets)
              (type (integer 0 #.(ash 1 40)) end)
              (type (or null stream) stream))
-    (when stream
-      (if (subtypep (stream-element-type stream) 'character)
-          (loop for i of-type fixnum from start below end
-                do (write-char (code-char (aref octets i)) stream))
-          (write-sequence octets stream :start start :end end))
-      (return-from write-all nil))
-    (sb-sys:with-pinned-objects (octets)
-      (let ((sap (sb-sys:vector-sap octets))
-            (done start))
-        (declare (type (integer 0 #.(ash 1 41)) done))
-        (loop while (< done end)
-              do (let ((w (the fixnum (%write fd (sb-sys:sap+ sap done)
-                                              (- end done)))))
-                   (cond ((> w 0) (incf done (the (integer 1 #.(ash 1 40)) w)))
-                         ((= w 0) (return-from write-all sb-posix:enospc))
-                         ((= (errno) sb-posix:eintr))
-                         (t (return-from write-all (errno))))))
-        nil))))
+    (cond ((null stream) (%write-vector fd octets start end))
+          ((subtypep (stream-element-type stream) 'character)
+           (loop for i of-type fixnum from start below end
+                 do (write-char (code-char (aref octets i)) stream))
+           nil)
+          (t (write-sequence octets stream :start start :end end)
+             nil))))
 
 (defun write-octets (fd octets &optional out-stream)
   "Write all of OCTETS to OUT-STREAM when non-NIL, else to FD via POSIX
@@ -1107,9 +1095,18 @@ write(2). Retries EINTR and returns NIL on success or an errno."
   (declare (type (simple-array (unsigned-byte 8) (*)) octets)
            (type fixnum start)
            (type (or null fixnum) end))
-  (let ((buf *out*))
-    (loop for i of-type fixnum from start below (or end (length octets))
-          do (vector-push-extend (aref octets i) buf))))
+  (let* ((buf *out*)
+         (fill (fill-pointer buf))
+         (new (+ fill (- (or end (length octets)) start))))
+    (declare (type fixnum new))
+    ;; Grow once, then copy in one go.
+    (when (> new (array-total-size buf))
+      (setf buf (adjust-array buf (max new (* 2 (array-total-size buf)))
+                              :fill-pointer fill)
+            *out* buf))
+    (setf (fill-pointer buf) new)
+    (replace buf octets :start1 fill :start2 start :end2 end)
+    nil))
 
 (defun out-string (string)
   "Encode STRING as UTF-8 and append to *OUT*."
@@ -1129,10 +1126,9 @@ Returns NIL or an errno."
          (n (length buf)))
     (when (zerop n)
       (return-from flush-output-buffer nil))
-    (let ((data (make-array n :element-type '(unsigned-byte 8))))
-      (replace data buf)
-      (setf (fill-pointer buf) 0)
-      (write-all fd data 0 n))))
+    ;; Emptied first, so that a failed write is not tried again.
+    (setf (fill-pointer buf) 0)
+    (write-all fd buf 0 n)))
 
 (defun write-string-fd (fd string)
   "Write raw byte-string STRING to FD; returns NIL or errno."
@@ -1303,9 +1299,9 @@ locale.  The strings hold one byte of the locale's text in each character."
   ;; The locale data comes back through raw pointers.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let* ((lconv (%localeconv))
-         (sizes (sb-sys:int-sap (sb-sys:sap-ref-64 lconv 16))))
-    (values (sap-byte-string (sb-sys:int-sap (sb-sys:sap-ref-64 lconv 0)))
-            (sap-byte-string (sb-sys:int-sap (sb-sys:sap-ref-64 lconv 8)))
+         (sizes (sb-sys:sap-ref-sap lconv 16)))
+    (values (sap-byte-string (sb-sys:sap-ref-sap lconv 0))
+            (sap-byte-string (sb-sys:sap-ref-sap lconv 8))
             ;; A 0 ends the list; CHAR_MAX means no further grouping.
             (loop for i from 0
                   for size = (sb-sys:sap-ref-8 sizes i)
@@ -1547,8 +1543,7 @@ RIGHT.  Returns true if the quotes are needed."
     escaped))
 
 (defparameter +shell-special-bytes+
-  #.(coerce (map 'list #'char-code "!\"$&'()*;<=>?[\\^`|")
-            '(simple-array (unsigned-byte 8) (*))))
+  #.(consutils.common::%ascii-set "!\"$&'()*;<=>?[\\^`|"))
 
 (defparameter +utf8-lquote+
   #.(map 'string #'code-char '(#xE2 #x80 #x98)))
@@ -1571,17 +1566,14 @@ RIGHT.  Returns true if the quotes are needed."
 (declaim (inline %shell-special-byte-p))
 (defun %shell-special-byte-p (b)
   (declare (type (unsigned-byte 8) b))
-  ;; Vector find on small constant byte table.
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (or (= b 32) (<= 9 b 13)
-      (find b
-            (the (simple-array (unsigned-byte 8) (*)) +shell-special-bytes+))))
+  (or (c-isspace-byte-p b)
+      (%ascii-member-p b +shell-special-bytes+)))
 
-(defun %scan-shell-name (octets start end escape utf8)
+(defun %scan-shell-name (octets start end escape utf8 colon)
   "Look at the bytes of OCTETS from START to END, to be quoted for a shell.
 
-ESCAPE says that the style escapes control bytes, and UTF8 that the locale is
-UTF-8.  Returns whether there is a byte special to the shell, a control byte to
+ESCAPE says that the style escapes control bytes, UTF8 that the locale is
+UTF-8, and COLON that a colon is special.  Returns whether there is a byte special to the shell, a control byte to
 escape, a single quote, and a byte unsafe between double quotes."
   (declare (type (simple-array (unsigned-byte 8) (*)) octets)
            (type fixnum start)
@@ -1601,7 +1593,7 @@ escape, a single quote, and a byte unsafe between double quotes."
                (t
                 (when (and escape (or (< b 32) (>= b 127)))
                   (setf control t))
-                (when (%shell-special-byte-p b)
+                (when (or (%shell-special-byte-p b) (and colon (= b 58)))
                   (setf special t))
                 (when (= b 39)
                   (setf quote t))
@@ -1685,15 +1677,19 @@ DOLLAR says that a $'...' run is open; the new state is returned."
 
 (declaim (inline %leading-special-p))
 (defun %leading-special-p (octets start end)
-  "True if the name is empty, or starts with ~ or #."
+  "True if the name is empty, starts with ~ or #, or is one brace."
   (declare (type (simple-array (unsigned-byte 8) (*)) octets)
            (type fixnum start)
            (type fixnum end))
   (or (= start end)
       (let ((first (aref octets start)))
-        (or (= first (char-code #\~)) (= first (char-code #\#))))))
+        (or (= first (char-code #\~))
+            (= first (char-code #\#))
+            ;; { and } are special only when they stand alone.
+            (and (= end (1+ start))
+                 (or (= first (char-code #\{)) (= first (char-code #\}))))))))
 
-(defun %shell-quote-octets (octets style start end &key (locale t))
+(defun %shell-quote-octets (octets style start end &key (locale t) colon)
   "shell, shell-always, shell-escape, shell-escape-always on OCTETS[START..END).
 When LOCALE is NIL, forces C-locale behavior (no UTF-8 multibyte passthrough)."
   (declare (type (simple-array (unsigned-byte 8) (*)) octets)
@@ -1705,7 +1701,7 @@ When LOCALE is NIL, forces C-locale behavior (no UTF-8 multibyte passthrough)."
         (escape (or (eq style :shell-escape) (eq style :shell-escape-always)))
         (utf8 (and locale (utf8-locale-p))))
     (multiple-value-bind (special control quote unsafe)
-        (%scan-shell-name octets start end escape utf8)
+        (%scan-shell-name octets start end escape utf8 colon)
       (cond
         (control
          (with-output-to-string (out)
@@ -1720,16 +1716,17 @@ When LOCALE is NIL, forces C-locale behavior (no UTF-8 multibyte passthrough)."
 
 (declaim (ftype (function ((simple-array (unsigned-byte 8) (*)) t
                            &optional fixnum (or null fixnum)
-                           &key (:locale t) (:escape-space t))
+                           &key (:locale t) (:escape-space t) (:colon t))
                           (values simple-string &optional))
                 quote-string)
          (ftype (function (string) (values simple-string &optional))
                 quoteaf-arg quotef-arg))
 (defun quote-string (octets style &optional (start 0) end
-                     &key (locale t) (escape-space t))
+                     &key (locale t) (escape-space t) colon)
   "Return OCTETS[START..END) quoted in gnulib quoting STYLE as a string.
 Pass :LOCALE NIL to force C-locale behavior for shell styles, and
-:ESCAPE-SPACE NIL to leave spaces bare in the :ESCAPE style."
+:ESCAPE-SPACE NIL to leave spaces bare in the :ESCAPE style, and :COLON T to
+have the shell styles quote a name with a colon."
   (declare (type (simple-array (unsigned-byte 8) (*)) octets)
            (type fixnum start))
   (let ((end (or end (length octets))))
@@ -1737,7 +1734,8 @@ Pass :LOCALE NIL to force C-locale behavior for shell styles, and
     (ecase style
       (:literal (byte-string octets start end))
       ((:shell :shell-always :shell-escape :shell-escape-always)
-       (%shell-quote-octets octets style start end :locale locale))
+       (%shell-quote-octets octets style start end :locale locale
+                            :colon colon))
       (:c (with-output-to-string (out)
             (%c-like octets out style "\"" "\"" start end)))
       (:c-maybe

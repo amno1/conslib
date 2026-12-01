@@ -35,7 +35,9 @@
    #:strerror
    #:clear-errno
    #:c-isspace-p
+   #:c-isspace-byte-p
    #:c-isdigit-p
+   #:+unix-to-universal+
    #:path-separator-p
    #:utf8-locale-p
    #:to-octets
@@ -177,7 +179,9 @@
    #:+dead-process+
    #:+utmp-file+
    #:+wtmp-file+
-   #:read-utmp))
+   #:read-utmp
+   #:user-process-p
+   #:extract-trimmed-name))
 
 (defpackage #:consutils.io
   (:use #:cl)
@@ -240,6 +244,7 @@
    #:strerror
    #:clear-errno
    #:c-isspace-p
+   #:c-isspace-byte-p
    #:c-isdigit-p
    #:%getenv
    #:program-basename
@@ -274,6 +279,7 @@
    #:strerror
    #:clear-errno
    #:c-isspace-p
+   #:c-isspace-byte-p
    #:c-isdigit-p
    #:program-basename
    #:match-long-option
@@ -332,7 +338,6 @@
                   #:errno
                   #:clear-errno
                   #:with-cstrings
-                  #:c-isspace-p
                   #:%getenv
                   #:%parse-xstrtoul-base0
                   #:+int-max+)

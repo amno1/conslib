@@ -74,7 +74,8 @@ aligned to 64 bytes, returning SC-SAP."
     (return-from %ensure-scratch (scratch-sap sc)))
   ;; Always keep at least 64 bytes of pre-padding so callers with smaller
   ;; lookbehind don't force a realloc later for wc/cat (64-byte lookbehind).
-  (let* ((want-pre (max 64 pad-before))
+  ;; Rounded up, so that the SAP after it is aligned as well.
+  (let* ((want-pre (%round-up-64 (max 64 pad-before)))
          (want-post (max 64 pad-after))
          (want-body body-size)
          (need-total (%round-up-64 (+ want-pre want-body want-post))))
@@ -125,6 +126,23 @@ aligned to 64 bytes, returning SC-SAP."
 (sb-ext:defglobal *workers* nil)
 (sb-ext:defglobal *caller-scratches* nil)
 
+(defun %run-task (w fn sap)
+  "Call FN on SAP for worker W.  W is retired if the call neither returns nor
+signals a condition it can keep, as the thread is then on its way out."
+  (declare (type worker w) (type function fn)
+           (type sb-sys:system-area-pointer sap))
+  ;; The address is boxed for the call.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((done nil))
+    (unwind-protect
+         (progn
+           (handler-case (funcall fn sap)
+             (serious-condition (e)
+               (setf (worker-err w) e)))
+           (setf done t))
+      (unless done
+        (setf (worker-stop-p w) t)))))
+
 (defun %worker-loop (w)
   (declare (type worker w))
   (loop
@@ -138,10 +156,7 @@ aligned to 64 bytes, returning SC-SAP."
             (worker-done-sem w) nil)
       (unwind-protect
            (when fn
-             (handler-case
-                 (funcall fn sap)
-               (error (e)
-                 (setf (worker-err w) e))))
+             (%run-task w fn sap))
         (when done
           (sb-thread:signal-semaphore done))))))
 
@@ -172,11 +187,56 @@ aligned to 64 bytes, returning SC-SAP."
   (declare (type lease lease) (type fixnum idx))
   (scratch-sap (worker-scratch (svref (lease-workers lease) idx))))
 
-(defun lease-caller-sap (lease)
+(defun %lease-caller-sap (lease)
   "Foreign scratch SAP reserved for the calling thread in LEASE."
   (declare (type lease lease))
   (let ((sc (lease-caller-scratch lease)))
     (if sc (scratch-sap sc) (sb-sys:int-sap 0))))
+
+(defun %claim-workers (nremote)
+  "Mark up to NREMOTE workers busy, spawning them as needed, and return them.
+The caller holds *POOL-LOCK*."
+  (declare (type fixnum nremote))
+  ;; The pool limit is a number of any size.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((acquired nil)
+        (count 0))
+    (declare (type fixnum count))
+    (dolist (w *workers*)
+      (when (>= count nremote)
+        (return))
+      (unless (or (worker-busy-p w) (worker-stop-p w))
+        (setf (worker-busy-p w) t)
+        (push w acquired)
+        (incf count)))
+    (loop with limit = (%pool-limit)
+          with total fixnum = (length *workers*)
+          while (and (< count nremote) (< total limit))
+          do (let ((w (%spawn-worker)))
+               (push w *workers*)
+               (push w acquired)
+               (incf count)
+               (incf total)))
+    (nreverse acquired)))
+
+(defun %return-workers (workers scratch)
+  "Give WORKERS and the caller's SCRATCH, if any, back to the pool.  Workers
+that have been retired are dropped from it."
+  (declare (type list workers))
+  (let ((retired nil))
+    (sb-thread:with-mutex (*pool-lock*)
+      (dolist (w workers)
+        (setf (worker-err w) nil
+              (worker-task w) nil
+              (worker-done-sem w) nil
+              (worker-busy-p w) nil)
+        (when (worker-stop-p w)
+          (setf *workers* (delete w *workers*))
+          (push w retired)))
+      (when scratch
+        (push scratch *caller-scratches*)))
+    (dolist (w retired)
+      (%free-scratch (worker-scratch w)))))
 
 (defun checkout-workers
     (nremote &key (buffer-size 0) (pad-before 64) (pad-after 64)
@@ -188,33 +248,29 @@ CALLER-SCRATCH-P is true, also acquires a reusable scratch buffer for the
 calling thread. Always pair with RELEASE-WORKERS inside UNWIND-PROTECT."
   (declare (type fixnum nremote buffer-size pad-before pad-after))
   (let ((acquired nil)
-        (caller-sc nil))
+        (caller-sc nil)
+        (done nil))
     (sb-thread:with-mutex (*pool-lock*)
       (when (and caller-scratch-p (> buffer-size 0))
         (setf caller-sc (or (pop *caller-scratches*) (make-scratch))))
-      (when (> nremote 0)
-        (dolist (w *workers*)
-          (when (and (not (worker-busy-p w)) (not (worker-stop-p w)))
-            (setf (worker-busy-p w) t)
-            (push w acquired)
-            (when (= (length acquired) nremote)
-              (return))))
-        (let ((limit (%pool-limit))
-              (total (length *workers*)))
-          (loop while (and (< (length acquired) nremote) (< total limit))
-                do (let ((w (%spawn-worker)))
-                     (push w *workers*)
-                     (push w acquired)
-                     (incf total))))))
-    (setf acquired (nreverse acquired))
-    (when (> buffer-size 0)
-      (when caller-sc
-        (%ensure-scratch caller-sc buffer-size pad-before pad-after))
-      (dolist (w acquired)
-        (%ensure-scratch (worker-scratch w) buffer-size pad-before pad-after)))
-    (let* ((cnt (length acquired))
-           (vec (make-array cnt :initial-contents acquired)))
-      (make-lease :workers vec :count cnt :caller-scratch caller-sc))))
+      (setf acquired (%claim-workers nremote)))
+    ;; Without a lease nobody else can give these back.
+    (unwind-protect
+         (progn
+           (when (> buffer-size 0)
+             (when caller-sc
+               (%ensure-scratch caller-sc buffer-size pad-before pad-after))
+             (dolist (w acquired)
+               (%ensure-scratch (worker-scratch w) buffer-size pad-before
+                                pad-after)))
+           (let* ((count (length acquired))
+                  (vector (make-array count :initial-contents acquired))
+                  (lease (make-lease :workers vector :count count
+                                     :caller-scratch caller-sc)))
+             (setf done t)
+             lease))
+      (unless done
+        (%return-workers acquired caller-sc)))))
 
 (defun dispatch-worker (lease idx fn)
   "Schedule FN (lambda (buf-sap)) to run on leased worker IDX."
@@ -233,9 +289,11 @@ Returns the first error signaled by any worker, or NIL."
   (let ((n (lease-dispatched lease))
         (sem (lease-done-sem lease))
         (first-err nil))
+    ;; Counted one by one: a wait that is interrupted must not be repeated
+    ;; for signals already taken.
     (dotimes (_ n)
-      (sb-thread:wait-on-semaphore sem))
-    (setf (lease-dispatched lease) 0)
+      (sb-thread:wait-on-semaphore sem)
+      (decf (lease-dispatched lease)))
     (let ((vec (lease-workers lease)))
       (dotimes (i (lease-count lease))
         (let* ((w (svref vec i))
@@ -251,20 +309,11 @@ and scratch buffers to the shared pool."
   (declare (type lease lease))
   (when (> (lease-dispatched lease) 0)
     (ignore-errors (wait-lease lease)))
-  (let ((vec (lease-workers lease))
-        (cnt (lease-count lease))
-        (sc (lease-caller-scratch lease)))
-    (sb-thread:with-mutex (*pool-lock*)
-      (dotimes (i cnt)
-        (let ((w (svref vec i)))
-          (setf (worker-err w) nil
-                (worker-task w) nil
-                (worker-done-sem w) nil
-                (worker-busy-p w) nil)))
-      (when sc
-        (push sc *caller-scratches*)))
-    (setf (lease-caller-scratch lease) nil
-          (lease-count lease) 0)))
+  (%return-workers (coerce (subseq (lease-workers lease) 0 (lease-count lease))
+                           'list)
+                   (lease-caller-scratch lease))
+  (setf (lease-caller-scratch lease) nil
+        (lease-count lease) 0))
 
 (defun run-parallel
     (nthreads fn &key (buffer-size 0) (pad-before 64) (pad-after 64))
@@ -290,7 +339,7 @@ BUF-SAP). Returns (VALUES ACTUAL-NTHREADS FIRST-WORKER-ERROR)."
                                 (lambda (sap)
                                   (funcall fn tid actual sap)))))
            (handler-case
-               (funcall fn 0 actual (lease-caller-sap lease))
+               (funcall fn 0 actual (%lease-caller-sap lease))
              (error (e)
                (setf caller-err e)))
            (let ((remote-err (wait-lease lease)))
