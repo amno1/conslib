@@ -28,6 +28,28 @@
 (deftype cstring () 'sb-kernel:simple-character-string)
 (deftype errno () '(signed-byte 32))
 
+(deftype u32 () '(unsigned-byte 32))
+(deftype u64 () '(unsigned-byte 64))
+(deftype s64 () '(signed-byte 64))
+(deftype octets () '(simple-array (unsigned-byte 8) (*)))
+
+;;; Exit statuses of GNU programs.  Some programs fail with other numbers.
+(defconstant +exit-success+ 0)
+(defconstant +exit-failure+ 1)
+(defconstant +exit-canceled+ 125)
+(defconstant +exit-cannot-invoke+ 126)
+(defconstant +exit-enoent+ 127)
+
+;;; Locale categories of glibc.
+(defconstant +lc-ctype+ 0)
+(defconstant +lc-numeric+ 1)
+(defconstant +lc-time+ 2)
+(defconstant +lc-all+ 6)
+
+(defconstant +ulong-max+ (1- (ash 1 64)))
+(defconstant +uint32-max+ (1- (ash 1 32)))
+(defconstant +int-max+ (1- (ash 1 31)))
+
 ;;; Seconds from 1900-01-01, where universal time starts, to 1970-01-01.
 (defconstant +unix-to-universal+ 2208988800)
 
@@ -61,6 +83,18 @@ This is free software: you are free to change and redistribute it.
 There is NO WARRANTY, to the extent permitted by law.
 ")
 
+(defvar *version* "0.1.0"
+  "The version every program reports.")
+
+(defun print-version-info (program authors &optional (stream *standard-output*))
+  "Write PROGRAM's --version text to STREAM.  AUTHORS names who wrote the
+original program."
+  ;; The stream is of any kind.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (format stream "~a (CL consutils) ~a~%~a~%~
+                  Original coreutils version written by ~a.~%"
+          program *version* *copyright-header* authors))
+
 (defun initialize-program-name (&optional (default "consutils"))
   "Set *program-name* and *invocation-name* from argv[0], falling back to
 DEFAULT."
@@ -80,8 +114,8 @@ program has to pass them on as they are.  Use it at top level."
 ;;; SBCL ignores SIGPIPE while it starts, before any code of ours runs, so what
 ;;; the parent had set is noted just before that happens.
 
-(defvar *sigpipe-ignored-at-start* nil
-  "True when the program was started with SIGPIPE ignored.")
+(defvar *ignored-at-start* 0
+  "The signals the program was started with ignored: bit N - 1 for signal N.")
 
 (defun %read-proc-status ()
   "Return the contents of /proc/self/status, or NIL.
@@ -102,34 +136,50 @@ Only calls that already work during SBCL's startup are used here."
       (sb-unix:unix-close fd)
       (apply #'concatenate 'string (nreverse chunks)))))
 
-(defun %sigpipe-ignored-p ()
-  "True when SIGPIPE is ignored now."
+(defun %ignored-signals ()
+  "The mask of signals ignored now, as /proc gives it."
   ;; The text is of unknown length.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let* ((text (%read-proc-status))
          (at (and text (search "SigIgn:" text)))
          (start (and at (position-if (lambda (c) (digit-char-p c 16))
                                      text :start (+ at 7)))))
-    (when start
-      (logbitp (1- sb-unix:sigpipe)
-               (parse-integer text :start start :radix 16 :junk-allowed t)))))
+    (if start
+        (parse-integer text :start start :radix 16 :junk-allowed t)
+        0)))
 
-(defun %note-sigpipe (set-up-signals)
-  "Record the inherited SIGPIPE setting, then call SET-UP-SIGNALS."
+(defun ignored-at-start-p (signal)
+  "True if the program was started with SIGNAL ignored."
+  (declare (type (integer 1 64) signal))
+  ;; The mask is a whole word.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (logbitp (1- signal) *ignored-at-start*))
+
+(defun %note-signals (set-up-signals)
+  "Record the inherited ignored signals, then call SET-UP-SIGNALS."
   (declare (type function set-up-signals))
-  (setf *sigpipe-ignored-at-start* (%sigpipe-ignored-p))
+  (setf *ignored-at-start* (%ignored-signals))
   (funcall set-up-signals))
 
 (eval-when (:load-toplevel :execute)
   (let ((startup 'sb-kernel:signal-cold-init-or-reinit))
     (sb-ext:without-package-locks
-      (unless (sb-int:encapsulated-p startup 'note-sigpipe)
-        (sb-int:encapsulate startup 'note-sigpipe #'%note-sigpipe)))))
+      (unless (sb-int:encapsulated-p startup 'note-signals)
+        (sb-int:encapsulate startup 'note-signals #'%note-signals)))))
 
 (defun restore-sigpipe ()
   "Give SIGPIPE back the setting the program was started with."
-  (unless *sigpipe-ignored-at-start*
+  (unless (ignored-at-start-p sb-unix:sigpipe)
     (sb-sys:enable-interrupt sb-unix:sigpipe :default)))
+
+(defun restore-ignored-signals ()
+  "Ignore again those signals the program was started with ignored, where SBCL
+puts handlers of its own in their place, so that what is run from here
+inherits them.  The signals SBCL itself relies on are left alone."
+  ;; SIGHUP, SIGINT, SIGQUIT, SIGUSR1 and SIGTERM.
+  (dolist (signal '(1 2 3 10 15))
+    (when (ignored-at-start-p signal)
+      (sb-sys:enable-interrupt signal :ignore))))
 
 (defun error-text (e)
   "The diagnostic for the error E, in GNU's words for a failed write to
@@ -142,18 +192,28 @@ standard output."
               (car (last (simple-condition-format-arguments e))))
       (princ-to-string e)))
 
+(defmacro with-help-and-version (action &body body)
+  "Call PRINT-HELP or PRINT-VERSION of the current package if ACTION is :HELP
+or :VERSION, with exit status 0; evaluate BODY for any other ACTION."
+  (let ((value (gensym "ACTION")))
+    `(let ((,value ,action))
+       (case ,value
+         (:help (,(intern "PRINT-HELP" *package*)) 0)
+         (:version (,(intern "PRINT-VERSION" *package*)) 0)
+         (t ,@body)))))
+
 (defmacro define-main ((name &key (error-code 1) (interrupt-code 130)
                               (usage-exit-code 1) usage-prefix usage-help-name
                               (handle-interrupt t) (reset-sigpipe t)
-                              extra-handlers)
+                              extra-handlers (entry "MAIN"))
                        &body dispatch)
-  "Define the program's `main'.
+  "Define the program's `main', or the function called ENTRY instead.
 NAME is the fallback program name (string or form).
 DISPATCH is evaluated inside the standard prologue; its value is the exit
 status. EXTRA-HANDLERS, if supplied, is a list of handler-clause forms
 inserted into the outer HANDLER-CASE before the catch-all ERROR clause.
 The program reads names as bytes."
-  (let ((main-sym (intern "MAIN" *package*))
+  (let ((main-sym (intern entry *package*))
         (inv-sym  (find-symbol "*INVOCATION-NAME*" *package*)))
     `(progn
        (read-names-as-bytes)
@@ -162,6 +222,7 @@ The program reads names as bytes."
         (use-byte-error-output)
         ,@(when reset-sigpipe
             '((restore-sigpipe)))
+        (restore-ignored-signals)
         (initialize-program-name ,name)
         ,@(when (and inv-sym (not (eq inv-sym '*invocation-name*)))
             `((setf ,inv-sym *invocation-name*)))
@@ -247,7 +308,7 @@ for QUOTE-STRING."
         (let ((octets (string-bytes quoted)))
           (system-string octets (length octets))))))
 
-(defun %default-quoting-style ()
+(defun default-quoting-style ()
   "The style used on a terminal when none was given: $QUOTING_STYLE if it
    names one, else shell-escape (getenv_quoting_style)."
   (let ((v (sb-ext:posix-getenv "QUOTING_STYLE")))
@@ -260,8 +321,8 @@ for QUOTE-STRING."
                        QUOTING_STYLE: ~a~%"
                       *program-name* (%quoted-for-message v :locale))
               (finish-output err)
-              (return-from %default-quoting-style :shell-escape))
-            (return-from %default-quoting-style style))))
+              (return-from default-quoting-style :shell-escape))
+            (return-from default-quoting-style style))))
     :shell-escape))
 
 (declaim (inline cstr))
@@ -278,14 +339,10 @@ for QUOTE-STRING."
      (declare (type cstring ,@vars))
      ,@body))
 
-(declaim (inline %errno-location clear-errno strerror)
+(declaim (inline clear-errno strerror)
          (ftype (function () (values errno &optional)) errno)
          (ftype (function () (values (signed-byte 32) &optional)) clear-errno)
          (ftype (function (errno) (values simple-string &optional)) strerror))
-
-(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (sb-alien:define-alien-routine ("__errno_location" %errno-location)
-      (* sb-alien:int)))
 
 (declaim (inline errno))
 (defun errno ()
@@ -448,40 +505,24 @@ exit."
              (type (simple-bit-vector 128) set))
     (and (< code 128) (= (sbit set code) 1))))
 
-(declaim (type (simple-bit-vector 128) +shell-safe-chars+
-               +shell-special-bytes+))
-
-(defparameter +shell-safe-chars+
-  #.(consutils.common::%ascii-set
-     (concatenate 'string "abcdefghijklmnopqrstuvwxyz"
-                  "ABCDEFGHIJKLMNOPQRSTUVWXYZ" "0123456789-_./,:@%+=")))
+(declaim (type (simple-bit-vector 128) +shell-special-bytes+))
 
 (defun needs-shell-quote-p (s)
   "Return T if S requires shell quoting."
-  (with-cstrings (s)
-    (or (zerop (length s))
-        (loop for c across s
-              unless (%ascii-member-p (char-code c) +shell-safe-chars+)
-                return t))))
+  (declare (type string s))
+  ;; The strings are of any kind.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (string/= s (quotef-arg s)))
 
 (defun quote-auto (s)
-  "gnulib `quote': quote only when S contains non-safe characters."
-  (with-cstrings (s)
-    (if (needs-shell-quote-p s)
-        (with-output-to-string (out)
-          (write-char #\' out)
-          (loop for c across s
-                do (if (char= c #\')
-                       (write-string "'\\''" out)
-                       (write-char c out)))
-          (write-char #\' out))
-        s)))
+  "S, quoted only if it needs to be."
+  (declare (type string s))
+  (quotef-arg s))
 
 (defun quote-name (name)
   "Quote NAME the way GNU programs print file names in diagnostics."
   (declare (type string name))
-  ;; gnulib's quotef(), which also quotes a name with a colon.
-  (cstr (%quoted-for-message name :shell-escape :colon t)))
+  (cstr (quotef-arg name)))
 
 (declaim
  (ftype (function (string) (values fixnum fixnum &optional)) base-name-range)
@@ -533,6 +574,93 @@ slashes excluded, or (0, 1) for all-slash names and (0, 0) for empty."
           path
           (subseq path start end)))))
 
+(defun last-component-start (path)
+  "Return the index within PATH where the final path component begins.
+   Mirrors gnulib's `last_component (file) - file' on POSIX systems.
+
+  (last-component-start \"foo\")      => 0
+  (last-component-start \"a/b/c\")    => 4
+  (last-component-start \"a/b/\")     => 2   ; trailing slash not a component
+  (last-component-start \"/foo\")     => 1
+  (last-component-start \"/\")        => 1   ; empty component after root
+  (last-component-start \"//\")       => 2
+  (last-component-start \"\")         => 0"
+  (with-cstrings (path)
+    (let* ((n (length path))
+           (base 0))
+      ;; Skip leading separators
+      (loop while (and (< base n) (path-separator-p (char path base)))
+            do (incf base))
+      ;; Track the start of the run of non-separators that follows the
+      ;; last separator encountered.
+      (loop with last-was-slash
+            for p of-type fixnum from base below n
+            do (if (path-separator-p (char path p))
+                   (setf last-was-slash t)
+                   (when last-was-slash
+                     (setf base p
+                           last-was-slash nil))))
+      base)))
+
+(defun dir-len (path)
+  "Return the length of the directory prefix of PATH, mirroring gnulib's
+   `dir_len' on Linux (DOUBLE_SLASH_IS_DISTINCT_ROOT off, no drive letters).
+   Returns 0 when PATH has no directory component.
+
+  (dir-len \"/\")        => 1   ; root is its own directory
+  (dir-len \"//\")       => 1
+  (dir-len \"///\")      => 1
+  (dir-len \"/foo\")     => 1
+  (dir-len \"a/b\")      => 1
+  (dir-len \"a//b\")     => 1
+  (dir-len \"a/b/\")     => 1
+  (dir-len \"foo\")      => 0
+  (dir-len \"foo/\")     => 0
+  (dir-len \"\")         => 0"
+  (with-cstrings (path)
+    (let* ((prefix-len (if (and (> (length path) 0)
+                                (path-separator-p (char path 0)))
+                           1
+                           0))
+           (length (last-component-start path)))
+      ;; Strip trailing slashes from the prefix, but preserve the leading
+      ;; root separator (prefix-len bytes).
+      (loop while (and (< prefix-len length)
+                       (path-separator-p (char path (1- length))))
+            do (decf length))
+      length)))
+
+(defun dir-name (path)
+  "The directory part of PATH, as gnulib's dir_name gives it; \".\" if it has
+none."
+  (with-cstrings (path)
+    (let ((len (dir-len path)))
+      (if (zerop len)
+          "."
+          (subseq path 0 len)))))
+
+(defun %bytes-read (octets count)
+  (byte-string octets 0 count))
+
+(defun readlink-string (path &key (size 256) (decode #'%bytes-read))
+  "The target of the symbolic link PATH.  SIZE is the first guess at its
+length, and DECODE turns the bytes read and their count into the string.
+Returns (VALUES TARGET NIL), or (VALUES NIL ERRNO)."
+  (declare (type string path)
+           (type (integer 1 #.(ash 1 40)) size)
+           (type function decode))
+  ;; The count and errno come back boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (loop
+    (let ((buffer (make-array size :element-type '(unsigned-byte 8))))
+      (sb-sys:with-pinned-objects (buffer)
+        (let ((count (%readlink path (sb-sys:vector-sap buffer) size)))
+          (cond ((minusp count) (return (values nil (errno))))
+                ((< count size)
+                 (return (values (funcall decode buffer count) nil)))))))
+    ;; It may have been cut short, so try with more room.
+    (setf size (* 2 size))))
+
 (declaim (ftype (function (string list &key (:key function)
                                             (:fail (or null function))
                                             (:equiv (or null function))
@@ -546,21 +674,38 @@ slashes excluded, or (0, 1) for all-slash names and (0, 0) for empty."
                           (values t (or null cstring) &optional))
                 match-long-option-arg))
 
-(defun %matching-options (name options key)
-  "Return the entry of OPTIONS called NAME, if there is one, and else those
-whose names start with it, in order."
-  (declare (type cstring name)
-           (type list options))
+(defun prefix-matches (name entries &optional (key #'car))
+  "Return the entry of ENTRIES called NAME, if there is one, and else those
+whose names start with NAME, in order.  KEY gives an entry's name."
+  (declare (type string name)
+           (type list entries))
   ;; KEY is dynamic.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((matches '()))
-    (dolist (entry options (values nil (nreverse matches)))
-      (let ((full (cstr (funcall key entry))))
-        (when (and (<= (length name) (length full))
-                   (string= name full :end2 (length name)))
-          (when (= (length name) (length full))
-            (return (values entry nil)))
-          (push entry matches))))))
+  (with-cstrings (name)
+    (let ((matches '()))
+      (dolist (entry entries (values nil (nreverse matches)))
+        (let ((full (cstr (funcall key entry))))
+          (when (and (<= (length name) (length full))
+                     (string= name full :end2 (length name)))
+            (when (= (length name) (length full))
+              (return (values entry nil)))
+            (push entry matches)))))))
+
+(defun argmatch (string entries &key (key #'car) (value #'cdr))
+  "What STRING, a name of one of ENTRIES or an abbreviation of it, stands for,
+as gnulib's argmatch has it.  KEY and VALUE give an entry's name and meaning;
+names that mean the same do not make an abbreviation ambiguous.  Returns
+(VALUES MEANING NIL), or (VALUES NIL :INVALID) or (VALUES NIL :AMBIGUOUS)."
+  ;; KEY and VALUE are dynamic.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (multiple-value-bind (exact matches) (prefix-matches string entries key)
+    (cond (exact (values (funcall value exact) nil))
+          ((null matches) (values nil :invalid))
+          ((every (lambda (m)
+                    (equal (funcall value m) (funcall value (first matches))))
+                  (rest matches))
+           (values (funcall value (first matches)) nil))
+          (t (values nil :ambiguous)))))
 
 (defun match-long-option (name options &key (key #'first) fail equiv diag-arg)
   "Resolve possibly-abbreviated long option NAME against OPTIONS.
@@ -570,7 +715,7 @@ with glibc getopt_long-compatible format string and arguments."
   ;; Option tables, callbacks, and error format arguments are dynamic.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (with-cstrings (name)
-    (multiple-value-bind (exact matches) (%matching-options name options key)
+    (multiple-value-bind (exact matches) (prefix-matches name options key)
       (or exact
           (cond
             ((null matches)
@@ -619,6 +764,19 @@ option accepts one. Returns (VALUES ENTRY INLINE-VAL)."
         (return-from match-long-option-arg (values nil nil)))
       (values entry val))))
 
+(defun write-try-help (&optional (help-name *invocation-name*)
+                       (stream *error-output*))
+  "Point to --help of HELP-NAME on STREAM, as GNU does after a usage error."
+  ;; The stream is of any kind.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (format stream "Try '~a --help' for more information.~%" help-name)
+  (finish-output stream))
+
+(defun try-help-and-exit (code)
+  "Point to --help and exit with CODE, after a diagnostic already written."
+  (write-try-help)
+  (sb-ext:exit :code code :abort t))
+
 (declaim (ftype (function (string string (signed-byte 32) string &rest t) nil)
                 usage-fail))
 (defun usage-fail (prefix help-name exit-code control &rest args)
@@ -629,8 +787,8 @@ to *ERROR-OUTPUT*, flush, and exit via SB-EXT:EXIT with EXIT-CODE."
   (let ((err *error-output*))
     (format err "~a: " prefix)
     (apply #'format err control args)
-    (format err "~%Try '~a --help' for more information.~%" help-name)
-    (finish-output err)
+    (terpri err)
+    (write-try-help help-name err)
     (sb-ext:exit :code exit-code :abort t)))
 
 (defun usage-failure (control &rest args)
@@ -1243,35 +1401,10 @@ ERRNO)."
         shell-quote))
 (defun shell-quote (s &key always)
   "Quote S for shell output. Returns S unchanged if safe unless ALWAYS is true."
-  (with-cstrings (s)
-    (cond
-      ((not (needs-shell-quote-p s))
-       (if always
-           (concatenate 'string "'" s "'")
-           s))
-      ((loop for c across s
-             thereis (or (char< c #\Space) (char= c #\Rubout)))
-       (with-output-to-string (out)
-         (write-string "$'" out)
-         (loop for c across s
-               do (case c
-                    (#\' (write-string "\\'" out))
-                    (#\\ (write-string "\\\\" out))
-                    (#\Tab (write-string "\\t" out))
-                    (#\Newline (write-string "\\n" out))
-                    (#\Return (write-string "\\r" out))
-                    (t (if (or (char< c #\Space) (char= c #\Rubout))
-                           (format out "\\x~2,'0X" (char-code c))
-                           (write-char c out)))))
-         (write-char #\' out)))
-      (t
-       (with-output-to-string (out)
-         (write-char #\' out)
-         (loop for c across s
-               do (if (char= c #\')
-                      (write-string "'\\''" out)
-                      (write-char c out)))
-         (write-char #\' out))))))
+  (declare (type string s))
+  (if always
+      (quoteaf-arg s)
+      (quotef-arg s)))
 
 (declaim (ftype (function ((simple-array (unsigned-byte 8) (*))
                            &optional fixnum (or null fixnum))
@@ -1308,6 +1441,15 @@ locale.  The strings hold one byte of the locale's text in each character."
                   until (zerop size)
                   collect size
                   until (>= size 127)))))
+
+(defun decimal-point ()
+  "The decimal point of the locale, one byte of its text in each character."
+  ;; The locale data comes back through raw pointers.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((point (sap-byte-string (sb-sys:sap-ref-sap (%localeconv) 0))))
+    (if (and point (plusp (length point)))
+        point
+        ".")))
 
 (defun group-digits (digits)
   "Return DIGITS with the locale's thousands separators put in."
@@ -1349,25 +1491,7 @@ locale.  The strings hold one byte of the locale's text in each character."
 (defun match-quoting-style (string)
   "argmatch on *QUOTING-STYLES*: exact, else a unique prefix match.
 Returns (VALUES STYLE NIL) or (VALUES NIL :INVALID/:AMBIGUOUS)."
-  (with-cstrings (string)
-    (let ((slen (length string))
-          (match nil)
-          (ambiguous nil))
-      (declare (type fixnum slen))
-      (dolist (e (the list *quoting-styles*))
-        (let* ((name (the cstring (car e)))
-               (nlen (length name))
-               (val (cdr e)))
-          (when (string= string name)
-            (return-from match-quoting-style (values val nil)))
-          (when (and (<= slen nlen)
-                     (string= string name :end2 slen))
-            (cond
-              ((null match) (setf match val))
-              ((not (eq match val)) (setf ambiguous t))))))
-      (cond (ambiguous (values nil :ambiguous))
-            (match (values match nil))
-            (t (values nil :invalid))))))
+  (argmatch string *quoting-styles*))
 
 (defun %mb-length (octets i end utf8)
   "Length of the printable UTF-8 character at OCTETS[I..END), or NIL."
@@ -1432,36 +1556,19 @@ Returns (VALUES STYLE NIL) or (VALUES NIL :INVALID/:AMBIGUOUS)."
     (11 (write-string "\\v" out))
     (t  (format out "\\~3,'0o" b))))
 
-(defun %write-quoted-byte (b out)
-  "Write byte B to OUT inside C-locale single quotes."
-  (declare (type (unsigned-byte 8) b)
-           (type stream out)
-           (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (cond ((= b 39) (write-string "\\'" out))
-        ((= b 92) (write-string "\\\\" out))
-        ((or (< b 32) (>= b 127)) (%escape-byte b out))
-        (t (write-char (code-char b) out))))
-
 (declaim (ftype (function ((or string (simple-array (unsigned-byte 8) (*))))
                           (values simple-string &optional))
                 quote-arg))
 (defun quote-arg (arg)
   "gnulib's quote() in the C locale: single quotes with C backslash escapes."
+  ;; A string of any kind, or its bytes.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (with-output-to-string (out)
-    (write-char #\' out)
-    (cond
-      ((typep arg '(simple-array (unsigned-byte 8) (*)))
-       (loop for b across (the (simple-array (unsigned-byte 8) (*)) arg)
-             do (%write-quoted-byte b out)))
-      ((eq sb-alien::*default-c-string-external-format* :latin-1)
-       (with-cstrings (arg)
-         (loop for ch across arg
-               do (%write-quoted-byte (ldb (byte 8 0) (char-code ch)) out))))
-      (t
-       (loop for b across (to-octets (the string arg))
-             do (%write-quoted-byte b out))))
-    (write-char #\' out)))
+  (let ((octets (cond ((typep arg '(simple-array (unsigned-byte 8) (*))) arg)
+                      ((%byte-names-p) (string-bytes arg))
+                      (t (to-octets (the string arg))))))
+    (declare (type (simple-array (unsigned-byte 8) (*)) octets))
+    (with-output-to-string (out)
+      (%c-like octets out :locale "'" "'" 0 (length octets)))))
 
 (defun %quote-at-p (octets i end quote)
   "True if the bytes of QUOTE start at OCTETS[I], before END."
@@ -1762,7 +1869,8 @@ have the shell styles quote a name with a colon."
   (%quoted-for-message string :shell-escape-always))
 
 (defun quotef-arg (string)
-  "gnulib's quotef(): shell-escape quoting (plain names stay as they are)."
-  (%quoted-for-message string :shell-escape))
+  "gnulib's quotef(): shell-escape quoting, which also quotes a name with a
+colon.  Plain names stay as they are."
+  (%quoted-for-message string :shell-escape :colon t))
 
 ;;; common.cl ends here

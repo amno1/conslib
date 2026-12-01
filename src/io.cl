@@ -32,7 +32,7 @@
 (defconstant +splice-f-move+ 1)
 (defconstant +splice-f-gift+ 8)
 
-(declaim (inline %splice %aligned-alloc))
+(declaim (inline %splice))
 
 (locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (sb-alien:define-alien-routine ("splice" %splice) sb-alien:long
@@ -42,12 +42,6 @@
     (off-out sb-sys:system-area-pointer)
     (len sb-alien:unsigned-long)
     (flags sb-alien:unsigned-int)))
-
-(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (sb-alien:define-alien-routine ("aligned_alloc" %aligned-alloc)
-      sb-sys:system-area-pointer
-    (alignment sb-alien:unsigned-long)
-    (size sb-alien:unsigned-long)))
 
 (defmacro null-sap ()
   "Return a null system-area-pointer."

@@ -40,7 +40,11 @@
                  %dlopen %dlsym
                  %sigemptyset %sigfillset %sigaddset %sigdelset
                  %sigismember %sigprocmask %sigaction
-                 %setlocale %localeconv %tzset %localtime-r %strftime %strtod))
+                 %setlocale %localeconv %tzset %localtime-r %strftime %strtod
+                 %tee %poll %errno-location %aligned-alloc
+                 %sigrtmin %sigrtmax %sigwaitinfo %signal %raise
+                 %timer-create %timer-settime %timer-delete %prctl2
+                 %setrlimit))
 
 (locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   ;; FD, I/O, and filesystem bindings
@@ -175,5 +179,77 @@
   (sb-alien:define-alien-routine ("strtod" %strtod) sb-alien:double-float
     (nptr sb-sys:system-area-pointer)
     (endptr (* sb-sys:system-area-pointer))))
+
+;; Signals, timers and limits
+(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (sb-alien:define-alien-routine ("__libc_current_sigrtmin" %sigrtmin)
+      sb-alien:int)
+
+  (sb-alien:define-alien-routine ("__libc_current_sigrtmax" %sigrtmax)
+      sb-alien:int)
+
+  (sb-alien:define-alien-routine ("sigwaitinfo" %sigwaitinfo) sb-alien:int
+    (set sb-sys:system-area-pointer)
+    (info sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("signal" %signal) sb-sys:system-area-pointer
+      (signum sb-alien:int)
+      (handler sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("raise" %raise) sb-alien:int
+    (sig sb-alien:int))
+
+  (sb-alien:define-alien-routine ("timer_create" %timer-create) sb-alien:int
+    (clockid sb-alien:int)
+    (sevp sb-sys:system-area-pointer)
+    (timerid sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("timer_settime" %timer-settime) sb-alien:int
+    (timerid sb-sys:system-area-pointer)
+    (flags sb-alien:int)
+    (new-value sb-sys:system-area-pointer)
+    (old-value sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("timer_delete" %timer-delete) sb-alien:int
+    (timerid sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("prctl" %prctl2) sb-alien:int
+    (op sb-alien:int)
+    (arg2 sb-alien:unsigned-long))
+
+  (sb-alien:define-alien-routine ("setrlimit" %setrlimit) sb-alien:int
+    (resource sb-alien:int)
+    (rlim sb-sys:system-area-pointer)))
+
+;; tee(2) and poll(2)
+(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (sb-alien:define-alien-routine ("tee" %tee) sb-alien:long
+      (fd-in sb-alien:int)
+      (fd-out sb-alien:int)
+      (len sb-alien:unsigned-long)
+      (flags sb-alien:unsigned-int))
+
+  (sb-alien:define-alien-routine ("poll" %poll) sb-alien:int
+    (fds sb-sys:system-area-pointer)
+    (nfds sb-alien:unsigned-long)
+    (timeout sb-alien:int)))
+
+;; System state
+(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (sb-alien:define-alien-routine ("getloadavg" %getloadavg) sb-alien:int
+    (loadavg sb-sys:system-area-pointer)
+    (nelem sb-alien:int))
+
+  (sb-alien:define-alien-routine
+      ("getpwuid" %getpwuid) (sb-alien:* sb-alien:c-string)
+    (uid sb-alien:unsigned-int))
+
+  (sb-alien:define-alien-routine ("__errno_location" %errno-location)
+      (* sb-alien:int))
+
+  (sb-alien:define-alien-routine ("aligned_alloc" %aligned-alloc)
+      sb-sys:system-area-pointer
+    (alignment sb-alien:unsigned-long)
+    (size sb-alien:unsigned-long)))
 
 ;;; ffi.cl ends here

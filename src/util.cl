@@ -28,79 +28,51 @@
 
 ;;; Constants, process state & environment
 
-(defconstant +exit-success+ 0)
-(defconstant +exit-failure+ 1)
 
 (defconstant +einval+ sb-posix:einval)
 (defconstant +eoverflow+ sb-posix:eoverflow)
 
-(defconstant +ulong-max+ (1- (ash 1 64)))
-(defconstant +uint32-max+ (1- (ash 1 32)))
-(defconstant +int-max+ (1- (ash 1 31)))
 
 
-;;; Buffered stdout & fd writing
+;;; Buffered stdout, flushed whenever it has grown full.  The bytes are kept
+;;; in the buffer of CONSUTILS.COMMON, so the two ways of writing mix.
 
 (defconstant +out-buf-size+ 8192)
-(declaim (type (simple-array (unsigned-byte 8) (*)) *out-buf*)
-         (type fixnum *out-pos*))
-(defvar *out-buf* (make-array +out-buf-size+ :element-type '(unsigned-byte 8)))
-(defvar *out-pos* 0)
 
 (defun out-flush ()
   "Flush buffered stdout octets to fd 1 (or *OUT-STREAM*), exiting on write
 error."
-  (let ((n *out-pos*))
-    (when (plusp n)
-      (setf *out-pos* 0)
-      (let ((err (write-all 1 *out-buf* 0 n *out-stream*)))
-        (when err
-          (diag-errno err "write error")
-          (maybe-exit +exit-failure+))))))
+  ;; The errno is boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((err (flush-output-buffer 1)))
+    (when err
+      (diag-errno err "write error")
+      (maybe-exit +exit-failure+))))
+
+(declaim (inline %flush-if-full))
+(defun %flush-if-full ()
+  (when (>= (length *out*) +out-buf-size+)
+    (out-flush)))
 
 (defun out-push-byte (b)
   "Append one byte B to the stdout buffer, flushing when full."
   (declare (type (signed-byte 64) b))
-  (setf (aref *out-buf* *out-pos*) (ldb (byte 8 0) b))
-  (incf *out-pos*)
-  (when (= *out-pos* +out-buf-size+)
-    (out-flush)))
+  (out-byte (ldb (byte 8 0) b))
+  (%flush-if-full))
 
 (defun out-push-string (s)
   "Append characters of S (low 8 bits) to the stdout buffer."
   (with-cstrings (s)
-    (let ((buffer *out-buf*)
-          (pos *out-pos*))
-      (declare (type fixnum pos))
-      (loop for ch across s
-            do (setf (aref buffer pos) (ldb (byte 8 0) (char-code ch)))
-               (incf pos)
-               (when (= pos +out-buf-size+)
-                 (setf *out-pos* pos)
-                 (out-flush)
-                 (setf pos 0)))
-      (setf *out-pos* pos))))
+    (loop for ch across s
+          do (out-byte (ldb (byte 8 0) (char-code ch))))
+    (%flush-if-full)))
 
 
 ;;; C-locale quoting
 
-(defun %needs-shell-quote-p (string)
-  (with-cstrings (string)
-    (or (zerop (length string))
-        (loop for ch across string
-              for b = (ldb (byte 8 0) (char-code ch))
-              thereis (or (<= b 32)
-                          (= b 127)
-                          (>= b 128)
-                          (find ch "\"#$&'()*;<>?[\\]^`{|}")
-                          (and (char= ch #\~) (char= ch (char string 0))))))))
-
 (defun quotef (string)
-  "gnulib's quotef() in C locale: quote only when shell-special characters
-exist."
-  (if (%needs-shell-quote-p string)
-      (quote-arg string)
-      string))
+  "gnulib's quotef(), as QUOTE-NAME."
+  (quote-name string))
 
 
 ;;; Integer parsing (gnulib xstrtoul / xnumtoumax)

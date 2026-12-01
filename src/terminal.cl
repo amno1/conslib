@@ -67,6 +67,31 @@
         (values (sb-alien:deref size 0) (sb-alien:deref size 1) nil)
         (values nil nil (errno)))))
 
+(defun change-window-size (fd rows cols)
+  "Tell the kernel that the terminal on FD has ROWS and COLS, leaving alone
+whichever is NIL.  Returns NIL, or the errno."
+  (declare (type (signed-byte 32) fd)
+           (type (or null (unsigned-byte 32)) rows cols))
+  ;; The errno is boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (sb-alien:with-alien ((size (array sb-alien:unsigned-short 4)))
+    (let ((sap (sb-alien:alien-sap size)))
+      (clear-errno)
+      (unless (zerop (%ioctl-ptr fd +tiocgwinsz+ sap))
+        ;; As GNU: a terminal that cannot say is taken to have no size.
+        (let ((err (errno)))
+          (unless (= err sb-posix:einval)
+            (return-from change-window-size err))
+          (dotimes (i 4)
+            (setf (sb-alien:deref size i) 0))))
+      (when rows
+        (setf (sb-alien:deref size 0) (ldb (byte 16 0) rows)))
+      (when cols
+        (setf (sb-alien:deref size 1) (ldb (byte 16 0) cols)))
+      (clear-errno)
+      (unless (zerop (%ioctl-ptr fd +tiocswinsz+ sap))
+        (errno)))))
+
 (defun %xstrtol-columns (s)
   "Parse positive integer column count <= +INT-MAX+ from S, or NIL."
   (with-cstrings (s)

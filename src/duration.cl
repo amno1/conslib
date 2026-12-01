@@ -25,7 +25,6 @@
 
 (declaim (optimize (speed 3) (safety 1)))
 
-(defconstant +lc-numeric+ 1)
 ;; C's DBL_EPSILON.  DOUBLE-FLOAT-EPSILON is about half of it.
 (defconstant +dbl-epsilon+ (scale-float 1.0d0 -52))
 (defconstant +dbl-true-min+ least-positive-double-float)

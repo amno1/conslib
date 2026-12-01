@@ -137,6 +137,22 @@
   (string-right-trim " " (utmp-entry-ut-user entry)))
 
 
+;;; The command line of users and uptime
+
+(defun run-with-utmp-operand (operands driver)
+  "Call DRIVER with the utmp file that OPERANDS name, the system's if none, and
+with whether to check that its processes live, as is done for that one."
+  (declare (type list operands)
+           (type function driver))
+  ;; DRIVER is dynamic.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (case (length operands)
+    ((0) (funcall driver +utmp-file+ t))
+    ((1) (funcall driver (first operands) nil))
+    (t (program-usage-failure "extra operand ~a"
+                              (quote-arg (second operands))))))
+
+
 ;;; PID liveness check (mirrors READ_UTMP_CHECK_PIDS)
 
 (defun %pid-alive-p (pid)

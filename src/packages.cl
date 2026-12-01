@@ -19,16 +19,36 @@
 (defpackage #:consutils.common
   (:use #:cl)
   (:export
-   #:%default-quoting-style
+   #:default-quoting-style
    #:*help-header*
    #:*copyright-header*
+   #:print-version-info
    #:define-main
+   #:with-help-and-version
    #:restore-sigpipe
+   #:ignored-at-start-p
+   #:restore-ignored-signals
    #:error-text
    #:read-names-as-bytes
    #:initialize-program-name
    #:cstring
    #:errno
+   #:u32
+   #:u64
+   #:s64
+   #:octets
+   #:+lc-ctype+
+   #:+lc-numeric+
+   #:+lc-time+
+   #:+lc-all+
+   #:+exit-success+
+   #:+exit-failure+
+   #:+exit-canceled+
+   #:+exit-cannot-invoke+
+   #:+exit-enoent+
+   #:+ulong-max+
+   #:+uint32-max+
+   #:+int-max+
    #:cstr
    #:with-cstrings
    #:utsname-strings
@@ -52,9 +72,17 @@
    #:sap-byte-string
    #:*quoting-styles*
    #:match-quoting-style
+   #:default-quoting-style
+   #:argmatch
+   #:prefix-matches
    #:quote-string
    #:strip-slashes-end
    #:base-name-range
+   #:dir-name
+   #:dir-len
+   #:last-component-start
+   #:readlink-string
+   #:decimal-point
    #:program-basename
    #:*program-name*
    #:*invocation-name*
@@ -85,6 +113,8 @@
    #:match-long-option
    #:match-long-option-arg
    #:usage-fail
+   #:write-try-help
+   #:try-help-and-exit
    #:program-usage-failure
    #:usage-failure
    #:parse-gnu-args
@@ -138,7 +168,23 @@
    #:%tzset
    #:%localtime-r
    #:%strftime
-   #:%strtod))
+   #:%strtod
+   #:%sigrtmin
+   #:%sigrtmax
+   #:%sigwaitinfo
+   #:%signal
+   #:%raise
+   #:%timer-create
+   #:%timer-settime
+   #:%timer-delete
+   #:%prctl2
+   #:%setrlimit
+   #:%tee
+   #:%poll
+   #:%getloadavg
+   #:%getpwuid
+   #:%errno-location
+   #:%aligned-alloc))
 
 (defpackage #:consutils.duration
   (:use #:cl)
@@ -148,13 +194,17 @@
    #:with-cstrings
    #:clear-errno
    #:%setlocale
-   #:%strtod)
+   #:%strtod
+   #:+lc-numeric+)
   (:export
    #:parse-duration
    #:dtimespec-bound))
 
 (defpackage #:consutils.utmp
   (:use #:cl)
+  (:import-from #:consutils.common
+   #:program-usage-failure
+   #:quote-arg)
   (:export
    #:utmp-entry
    #:utmp-entry-ut-type
@@ -181,14 +231,16 @@
    #:+wtmp-file+
    #:read-utmp
    #:user-process-p
-   #:extract-trimmed-name))
+   #:extract-trimmed-name
+   #:run-with-utmp-operand))
 
 (defpackage #:consutils.io
   (:use #:cl)
   (:import-from #:consutils.common
    #:errno
    #:%write
-   #:%free)
+   #:%free
+   #:%aligned-alloc)
   (:export
    ;; Constants
    #:+page-size+
@@ -213,9 +265,9 @@
 (defpackage #:consutils.pool
   (:use #:cl)
   (:import-from #:consutils.common
-   #:%sysconf)
+   #:%sysconf
+   #:%aligned-alloc)
   (:import-from #:consutils.io
-   #:%aligned-alloc
    #:%free)
   (:export
    #:ncpus
@@ -266,64 +318,32 @@
    #:*exit-on-error*
    #:exit-error
    #:exit-error-code
-   #:maybe-exit)
-  (:import-from #:consutils.io
-   #:%write)
-  (:export
-   ;; Re-exported from consutils.common
-   #:cstring
-   #:errno
-   #:cstr
-   #:with-cstrings
-   #:utsname-strings
-   #:strerror
-   #:clear-errno
-   #:c-isspace-p
-   #:c-isspace-byte-p
-   #:c-isdigit-p
-   #:program-basename
-   #:match-long-option
-   #:match-long-option-arg
-   #:usage-fail
-   #:program-usage-failure
-   #:usage-failure
-   #:parse-gnu-args
-   #:with-cli-args
-
-   ;; Standard exit, errno, and integer limit constants
+   #:maybe-exit
    #:+exit-success+
    #:+exit-failure+
-   #:+einval+
-   #:+eoverflow+
    #:+ulong-max+
    #:+uint32-max+
    #:+int-max+
+   #:quote-name
+   #:flush-output-buffer
+   #:out-byte
+   #:*out*)
+  (:import-from #:consutils.io
+   #:%write)
+  (:export
 
-   ;; Environment & process state
-   #:*program-name*
-   #:*invocation-name*
-   #:*exit-on-error*
-   #:*out-stream*
-   #:exit-error
-   #:exit-error-code
-   #:%getenv
-   #:maybe-exit
+   ;; Standard exit, errno, and integer limit constants
+   #:+einval+
+   #:+eoverflow+
+
 
    ;; Buffered stdout and raw fd output
    #:+out-buf-size+
-   #:*out-buf*
-   #:*out-pos*
-   #:string-bytes
-   #:write-all
-   #:write-string-fd
    #:out-flush
    #:out-push-byte
    #:out-push-string
 
    ;; Diagnostics & C-locale quoting
-   #:diag
-   #:diag-errno
-   #:quote-arg
    #:quotef
 
    ;; gnulib-style unsigned integer parsing
@@ -333,14 +353,14 @@
 (defpackage #:consutils.terminal
     (:use #:cl)
     (:import-from #:consutils.common
-                  #:%isatty)
-    (:import-from #:consutils.util
+                  #:%isatty
                   #:errno
                   #:clear-errno
                   #:with-cstrings
                   #:%getenv
-                  #:%parse-xstrtoul-base0
                   #:+int-max+)
+    (:import-from #:consutils.util
+                  #:%parse-xstrtoul-base0)
     (:export
      #:*sizeof-winsize*
      #:+tiocgwinsz+
@@ -348,6 +368,7 @@
      #:%ioctl-ptr
      #:isatty-p
      #:get-window-size
+     #:change-window-size
      #:%xstrtol-columns
      #:screen-columns))
 
