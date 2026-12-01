@@ -1,0 +1,161 @@
+;;; duration.cl
+;;; Copyright (C) 2026  Arthur Miller
+
+;;; This program is free software; you can redistribute it and/or modify
+;;; it under the terms of the GNU General Public License as published by
+;;; the Free Software Foundation, either version 3 of the License, or
+;;; (at your option) any later version.
+;;;
+;;; This program is distributed in the hope that it will be useful,
+;;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;; GNU General Public License for more details.
+;;;
+;;; You should have received a copy of the GNU General Public License
+;;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;;; Durations as sleep and timeout take them: a C floating point number
+;;; with an optional s, m, h or d suffix, rounded up as gnulib does.
+
+;;; Code:
+
+(in-package :consutils.duration)
+
+(declaim (optimize (speed 3) (safety 1)))
+
+(defconstant +lc-numeric+ 1)
+(defconstant +dbl-epsilon+ double-float-epsilon)
+(defconstant +dbl-true-min+ least-positive-double-float)
+
+(declaim (ftype (function (double-float) (values boolean &optional))
+                %nan-p %signbit-p)
+         (ftype (function (double-float errno) (values double-float &optional))
+                dtimespec-bound)
+         (ftype (function (string) (values double-float fixnum errno &optional))
+                %cl-strtod)
+         (ftype (function (character)
+                          (values (or null (integer 1 604800)) &optional))
+                %suffix-multiplier)
+         (ftype (function (string) (values (or null double-float) &optional))
+                parse-duration))
+
+(defmacro %with-traps-masked (&body body)
+  "Run BODY with the floating point traps off, as C runs."
+  `(sb-int:with-float-traps-masked
+       (:overflow :underflow :invalid :divide-by-zero :inexact)
+     ,@body))
+
+(declaim (inline %nan-p %signbit-p))
+(defun %nan-p (x)
+  (/= x x))
+
+(defun %signbit-p (x)
+  (minusp (sb-kernel:double-float-bits x)))
+
+(defun dtimespec-bound (c err)
+  "C nudged upward, as gnulib dtimespec_bound; ERR is the errno strtod left."
+  (%with-traps-masked
+    (if (and (= err sb-posix:erange) (= c 0.0d0))
+        (if (%signbit-p c)
+            (- +dbl-true-min+)
+            +dbl-true-min+)
+        (let ((phi (* (/ +dbl-epsilon+ 2.0d0) (+ 1.0d0 +dbl-epsilon+))))
+          (+ c (* phi c))))))
+
+(declaim (inline %strtod-at))
+(defun %strtod-at (base)
+  "Value, bytes used and errno of strtod on the C string at BASE."
+  (declare (type sb-sys:system-area-pointer base))
+  ;; Only the out-of-line copy returns the value boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (sb-alien:with-alien ((end sb-sys:system-area-pointer))
+    (clear-errno)
+    (let* ((value (%strtod base (sb-alien:addr end)))
+           (err (errno)))
+      (declare (type double-float value))
+      (values value (the fixnum (sb-sys:sap- end base)) err))))
+
+(declaim (inline %strtod-in-c-locale))
+(defun %strtod-in-c-locale (base)
+  "Like %STRTOD-AT, with a period as the decimal point."
+  (declare (type sb-sys:system-area-pointer base))
+  ;; Only the out-of-line copy returns the value boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((saved (%setlocale +lc-numeric+ nil)))
+    (%setlocale +lc-numeric+ "C")
+    (multiple-value-prog1 (%strtod-at base)
+      (when saved
+        (%setlocale +lc-numeric+ saved)))))
+
+(defun %c-bytes (string)
+  "The low bytes of STRING followed by a NUL."
+  (declare (type cstring string))
+  (let* ((n (length string))
+         (octets (make-array (1+ n) :element-type '(unsigned-byte 8)
+                                    :initial-element 0)))
+    (dotimes (i n octets)
+      (setf (aref octets i) (ldb (byte 8 0) (char-code (char string i)))))))
+
+(declaim (inline %best-strtod))
+(defun %best-strtod (base length)
+  "Value, bytes used and errno of the number at BASE, of LENGTH bytes."
+  (declare (type sb-sys:system-area-pointer base)
+           (type fixnum length))
+  ;; Only the out-of-line copy returns the value boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (multiple-value-bind (value used err) (%strtod-at base)
+    (if (>= used length)
+        (values value used err)
+        (multiple-value-bind (c-value c-used c-err) (%strtod-in-c-locale base)
+          (if (> c-used used)
+              (values c-value c-used c-err)
+              (values value used err))))))
+
+;; The locale's strtod, retried in the C locale when it stops early, so both
+;; "1,5" and "1.5" work where the decimal point is a comma (gnulib cl_strtod).
+(defun %cl-strtod (str)
+  "Value, end index and errno of the number leading STR."
+  (with-cstrings (str)
+    (let ((octets (%c-bytes str)))
+      (sb-sys:with-pinned-objects (octets)
+        (%with-traps-masked
+          (%best-strtod (sb-sys:vector-sap octets) (length str)))))))
+
+(declaim (inline %suffix-multiplier))
+(defun %suffix-multiplier (ch)
+  (case ch
+    (#\s 1)
+    (#\m 60)
+    (#\h 3600)
+    (#\d 86400)
+    (t nil)))
+
+(defun %apply-suffix (seconds str index)
+  "Return SECONDS in the unit written at INDEX of STR, or NIL if it is none."
+  (declare (type double-float seconds)
+           (type cstring str)
+           (type fixnum index))
+  ;; The duration is returned boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (case (- (length str) index)
+    (0 seconds)
+    (1 (let ((multiplier (%suffix-multiplier (char str index))))
+         (and multiplier
+              (dtimespec-bound (* seconds (float multiplier 0.0d0)) 0))))))
+
+(defun parse-duration (arg)
+  "Seconds meant by ARG, written NUMBER[SUFFIX], or NIL if it is invalid."
+  ;; The duration is returned boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (with-cstrings (arg)
+    (%with-traps-masked
+      (multiple-value-bind (value end err) (%cl-strtod arg)
+        (when (plusp end)
+          (let ((seconds (dtimespec-bound value err)))
+            (declare (type double-float seconds))
+            (unless (or (%nan-p seconds) (not (<= 0.0d0 seconds)))
+              (%apply-suffix seconds arg end))))))))
+
+;;; duration.cl ends here
