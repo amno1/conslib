@@ -41,7 +41,10 @@
                  %sigemptyset %sigfillset %sigaddset %sigdelset
                  %sigismember %sigprocmask %sigaction
                  %openat %fstatat %fdopendir %readdir %closedir
-                 %setlocale %localeconv %tzset %fnmatch %localtime-r %strftime
+                 %clock-gettime %clock-getres %clock-settime %gmtime-r %mktime
+                 %timegm %nl-langinfo %pread %copy-file-range %posix-fadvise
+                 %setgroups %canonicalize-file-name %setlocale %localeconv
+                 %tzset %fnmatch %localtime-r %strftime
                  %strtod
                  %tee %poll %errno-location %aligned-alloc
                  %sigrtmin %sigrtmax %sigwaitinfo %signal %raise
@@ -192,6 +195,62 @@
       sb-sys:system-area-pointer)
 
   (sb-alien:define-alien-routine ("tzset" %tzset) sb-alien:void)
+
+  (sb-alien:define-alien-routine ("pread" %pread) sb-alien:long
+    (fd sb-alien:int)
+    (buf sb-sys:system-area-pointer)
+    (count sb-alien:unsigned-long)
+    (offset sb-alien:long))
+
+  (sb-alien:define-alien-routine ("copy_file_range" %copy-file-range)
+      sb-alien:long
+    (fd-in sb-alien:int)
+    (off-in sb-sys:system-area-pointer)
+    (fd-out sb-alien:int)
+    (off-out sb-sys:system-area-pointer)
+    (len sb-alien:unsigned-long)
+    (flags sb-alien:unsigned-int))
+
+  (sb-alien:define-alien-routine ("posix_fadvise" %posix-fadvise) sb-alien:int
+    (fd sb-alien:int)
+    (offset sb-alien:long)
+    (len sb-alien:long)
+    (advice sb-alien:int))
+
+  (sb-alien:define-alien-routine ("setgroups" %setgroups) sb-alien:int
+    (size sb-alien:unsigned-long)
+    (list sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine
+      ("canonicalize_file_name" %canonicalize-file-name)
+      sb-sys:system-area-pointer
+    (path sb-alien:c-string))
+
+  (sb-alien:define-alien-routine ("clock_gettime" %clock-gettime) sb-alien:int
+    (clk-id sb-alien:int)
+    (tp sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("clock_getres" %clock-getres) sb-alien:int
+    (clk-id sb-alien:int)
+    (res sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("clock_settime" %clock-settime) sb-alien:int
+    (clk-id sb-alien:int)
+    (tp sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("gmtime_r" %gmtime-r) 
+      sb-sys:system-area-pointer
+    (timep sb-sys:system-area-pointer)
+    (result sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("mktime" %mktime) sb-alien:long
+    (tm sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("timegm" %timegm) sb-alien:long
+    (tm sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("nl_langinfo" %nl-langinfo) sb-alien:c-string
+    (item sb-alien:int))
 
   (sb-alien:define-alien-routine ("fnmatch" %fnmatch) sb-alien:int
     (pattern sb-sys:system-area-pointer)

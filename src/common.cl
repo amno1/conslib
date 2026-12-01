@@ -49,6 +49,8 @@
 
 (defconstant +sizeof-stat+ 144)
 (defconstant +sizeof-tm+ 56)
+(defconstant +sizeof-timespec+ 16)
+(defconstant +clock-realtime+ 0)
 
 (defconstant +lc-all+ 6)
 
@@ -294,15 +296,15 @@ program built on its own may read them as UTF-8 instead."
   "Return the external format that names are read in."
   (if (%byte-names-p) :latin-1 :utf-8))
 
-(defun system-string (octets end)
-  "Return the name held by the first END bytes of OCTETS, as system-octets
-expects it."
+(defun system-string (octets end &optional (start 0))
+  "Return the name held by the bytes of OCTETS from START to END, as
+system-octets expects it."
   (declare (type (simple-array (unsigned-byte 8) (*)) octets)
-           (type fixnum end))
+           (type fixnum end start))
   ;; The string is boxed.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (sb-ext:octets-to-string
-   octets :end end
+   octets :start start :end end
    :external-format (name-external-format)))
 
 (defun use-byte-output ()
@@ -487,11 +489,24 @@ exit."
 USE-EXECV-P is true.  Returns the errno when that fails."
   ;; The arguments are a list of strings of any kind.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (with-c-argv (aptrs argv-list)
+  (with-c-argv (aptrs argv-list (name-external-format))
     (if use-execv-p
         (%execv (first argv-list) aptrs)
         (%execvp (first argv-list) aptrs))
     (errno)))
+
+(defun split-string (string separator &optional keep-empty)
+  "Return the pieces of STRING between the characters SEPARATOR, without the
+empty ones unless KEEP-EMPTY is true."
+  (declare (type string string)
+           (type character separator))
+  ;; The pieces are strings of any length.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (loop for start = 0 then (1+ end)
+        for end = (position separator string :start start)
+        when (or keep-empty (< start (or end (length string))))
+          collect (subseq string start end)
+        while end))
 
 (declaim (inline c-isspace-p c-isspace-byte-p c-isdigit-p path-separator-p))
 
@@ -1216,7 +1231,7 @@ EXIT-ERROR."
                                  (or null stream))
                           (values (or null errno) &optional))
                 write-octets)
-         (ftype (function ((unsigned-byte 8)) (values fixnum &optional))
+         (ftype (function ((unsigned-byte 8)) (values t &optional))
                 out-byte)
          (ftype (function ((simple-array (unsigned-byte 8) (*))
                            &key (:start fixnum) (:end (or null fixnum)))
@@ -1290,28 +1305,44 @@ write(2). Retries EINTR and returns NIL on success or an errno."
            (type (or null stream) out-stream))
   (write-all fd octets 0 nil out-stream))
 
-(declaim (inline out-byte))
+(declaim (inline %out-data %out-room out-byte out-octets))
+(defun %out-data (buffer)
+  "Return the simple vector that holds the bytes of the output BUFFER."
+  (declare (type out-buffer buffer))
+  ;; Storing into the adjustable vector itself goes through generic code.
+  (the (simple-array (unsigned-byte 8) (*)) (sb-kernel:%array-data buffer)))
+
+(defun %out-room (count)
+  "Make room for COUNT more bytes in *OUT*, and count them as written.
+Returns the vector to put them in and where."
+  (declare (type (integer 0 #.(ash 1 40)) count))
+  ;; The buffer is adjustable.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let* ((buffer *out*)
+         (fill (fill-pointer buffer))
+         (new (+ fill count)))
+    (when (> new (array-total-size buffer))
+      (setf buffer (adjust-array buffer
+                                 (max new (* 2 (array-total-size buffer)))
+                                 :fill-pointer fill)
+            *out* buffer))
+    (setf (fill-pointer buffer) new)
+    (values (%out-data buffer) fill)))
+
 (defun out-byte (b)
   "Append byte B to *OUT*."
   (declare (type (unsigned-byte 8) b))
-  (vector-push-extend b *out*))
+  (multiple-value-bind (data at) (%out-room 1)
+    (setf (aref data at) b)))
 
 (defun out-octets (octets &key (start 0) end)
   "Append OCTETS[START..END) to *OUT*."
   (declare (type (simple-array (unsigned-byte 8) (*)) octets)
            (type fixnum start)
            (type (or null fixnum) end))
-  (let* ((buf *out*)
-         (fill (fill-pointer buf))
-         (new (+ fill (- (or end (length octets)) start))))
-    (declare (type fixnum new))
-    ;; Grow once, then copy in one go.
-    (when (> new (array-total-size buf))
-      (setf buf (adjust-array buf (max new (* 2 (array-total-size buf)))
-                              :fill-pointer fill)
-            *out* buf))
-    (setf (fill-pointer buf) new)
-    (replace buf octets :start1 fill :start2 start :end2 end)
+  (let ((end (or end (length octets))))
+    (multiple-value-bind (data at) (%out-room (- end start))
+      (replace data octets :start1 at :start2 start :end2 end))
     nil))
 
 (defun out-string (string)
@@ -1328,17 +1359,9 @@ write(2). Retries EINTR and returns NIL on success or an errno."
   "Append BYTE to *OUT* COUNT times."
   (declare (type (unsigned-byte 8) byte)
            (type (integer 0 #.(ash 1 40)) count))
-  ;; The buffer is adjustable.
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let* ((buf *out*)
-         (fill (fill-pointer buf))
-         (new (+ fill count)))
-    (when (> new (array-total-size buf))
-      (setf buf (adjust-array buf (max new (* 2 (array-total-size buf)))
-                              :fill-pointer fill)
-            *out* buf))
-    (setf (fill-pointer buf) new)
-    (fill buf byte :start fill :end new)))
+  (multiple-value-bind (data at) (%out-room count)
+    (fill data byte :start at :end (+ at count)))
+  nil)
 
 (defun flush-output-buffer (&optional (fd 1))
   "Write *OUT* to *OUT-STREAM* (when FD is 1) or FD, resetting *OUT*.
@@ -1372,6 +1395,51 @@ Returns NIL or an errno."
 (defun diag (control &rest args)
   "Write formatted diagnostic prefixed by *PROGRAM-NAME* to stderr."
   (apply #'diag-errno nil control args))
+
+(defun integer-octets (n)
+  "Return the integer N in decimal, as bytes."
+  (declare (type integer n))
+  ;; The integer is of any size.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (string-bytes (write-to-string n :base 10 :radix nil)))
+
+(defun out-name (name &optional style)
+  "Append the name NAME to *OUT*, quoted in STYLE if there is one."
+  (declare (type string name))
+  ;; The name is of any kind, and quoting gives back a string of bytes.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (cond (style
+         (out-octets (string-bytes
+                      (quote-string (system-octets name) style 0 nil
+                                    :escape-space nil))))
+        ;; ASCII needs no encoding, nor a vector of its own.
+        ((every (lambda (c) (< (char-code c) 128)) name)
+         (multiple-value-bind (data at) (%out-room (length name))
+           (loop for c across name
+                 for i fixnum from at
+                 do (setf (aref data i) (char-code c)))))
+        (t (out-octets (system-octets name)))))
+
+(defun write-name-lines (names transform end style)
+  "Write to standard output what TRANSFORM makes of each of NAMES, ended by
+the byte END and quoted in STYLE if there is one; return the exit status."
+  (declare (type list names)
+           (type function transform)
+           (type (unsigned-byte 8) end))
+  ;; Names are strings of any length, and the errno is boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (flet ((flush ()
+           (let ((err (flush-output-buffer)))
+             (when err
+               (diag-errno err "write error")
+               (return-from write-name-lines 1)))))
+    (dolist (name names)
+      (out-name (funcall transform name) style)
+      (out-byte end)
+      (when (>= (length *out*) 32768)
+        (flush)))
+    (flush)
+    0))
 
 (defun read-all-fd (fd)
   "Return all that can be read from FD, and NIL, or NIL and the errno."
@@ -2202,7 +2270,7 @@ list them."
     (nreverse gids)))
 
 (defun listing-quoting-style (style fd)
-  "Return how to quote what env and printenv list on FD, or NIL for as it is.
+  "Return how to quote the names written to FD, or NIL for as they are.
 
 STYLE is the one asked for; without it a terminal gets the environment's."
   ;; The style is a keyword or NIL.

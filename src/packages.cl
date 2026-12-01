@@ -67,6 +67,25 @@
    #:%freeaddrinfo
    #:default-quoting-style
    #:write-time-format
+   #:write-name-lines
+   #:out-name
+   #:integer-octets
+   #:+sizeof-timespec+
+   #:+clock-realtime+
+   #:%clock-gettime
+   #:%clock-getres
+   #:%clock-settime
+   #:%gmtime-r
+   #:%mktime
+   #:%timegm
+   #:%nl-langinfo
+   #:fpopcount
+   #:split-string
+   #:%pread
+   #:%copy-file-range
+   #:%posix-fadvise
+   #:%setgroups
+   #:%canonicalize-file-name
    #:read-all-fd
    #:+sizeof-stat+
    #:+at-fdcwd+

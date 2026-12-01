@@ -29,7 +29,7 @@
 (deftype nsec () '(integer 0 999999999))
 (deftype width () '(or null (integer 0 4096)))
 
-(declaim (ftype (function (fixnum width character t)
+(declaim (ftype (function (fixnum width character t &optional fixnum)
                           (values simple-string &optional))
                 %pad-number)
          (ftype (function (nsec width) (values simple-string &optional))
@@ -41,12 +41,14 @@
                           (values (or null simple-string) &optional))
                 %call-strftime))
 
-(defun %pad-number (val width pad-char plus-flag)
+(defun %pad-number (val width pad-char plus-flag &optional (digits 4))
+  "Return VAL padded to WIDTH with PAD-CHAR.  PLUS-FLAG asks for a + where VAL
+or WIDTH is wider than the DIGITS the field usually has."
   (let* ((neg (minusp val))
          (abs-str (princ-to-string (abs val)))
          (sign (cond (neg "-")
-                     ((and plus-flag (> (length abs-str) 4)) "+")
-                     ((and plus-flag width (> width 4)) "+")
+                     ((and plus-flag (> (length abs-str) digits)) "+")
+                     ((and plus-flag width (> width digits)) "+")
                      (t "")))
          (need (if width (max 0 (- width (length sign) (length abs-str))) 0)))
     (declare (type simple-string abs-str sign))
@@ -104,6 +106,21 @@
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (map 'string (lambda (c) (if (char<= #\a c #\z) (char-upcase c) c)) string))
 
+(defun %long-strftime (fmt tm-sap)
+  "Return what strftime makes of FMT, # and a directive, or NIL, with room for
+long or non-ASCII results."
+  (declare (type cstring fmt)
+           (type sb-sys:system-area-pointer tm-sap))
+  ;; Sizes are raw words.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (loop for size = 256 then (* 2 size)
+        while (<= size 8192)
+        do (let* ((buf (make-array size :element-type '(unsigned-byte 8)))
+                  (n (sb-sys:with-pinned-objects (buf)
+                       (%strftime (sb-sys:vector-sap buf) size fmt tm-sap))))
+             (when (plusp n)
+               (return (system-string (subseq buf 1 n) (1- n)))))))
+
 (declaim (inline %call-strftime))
 (defun %call-strftime (directive tm-sap)
   "Return what glibc strftime makes of DIRECTIVE at TM-SAP, or NIL."
@@ -113,13 +130,19 @@
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   ;; The # in front tells an empty result from a failure.
   (let ((fmt (concatenate 'cstring "#" directive)))
-    (loop for size = 256 then (* 2 size)
-          while (<= size 8192)
-          do (let* ((buf (make-array size :element-type '(unsigned-byte 8)))
-                    (n (sb-sys:with-pinned-objects (buf)
-                         (%strftime (sb-sys:vector-sap buf) size fmt tm-sap))))
-               (when (plusp n)
-                 (return (system-string (subseq buf 1 n) (1- n))))))))
+    (sb-alien:with-alien ((buffer (array sb-alien:unsigned-char 256)))
+      (let* ((sap (sb-alien:alien-sap buffer))
+             (n (%strftime sap 256 fmt tm-sap)))
+        (if (plusp n)
+            ;; Mostly digits and ASCII names, which need no decoding.
+            (let ((text (make-string (1- n) :element-type 'character)))
+              (if (loop for i of-type fixnum from 1 below n
+                        for byte = (sb-sys:sap-ref-8 sap i)
+                        always (< byte 128)
+                        do (setf (schar text (1- i)) (code-char byte)))
+                  text
+                  (%long-strftime fmt tm-sap)))
+            (%long-strftime fmt tm-sap))))))
 
 (declaim (type cstring *strftime-convs*))
 (defparameter *strftime-convs*
@@ -224,6 +247,9 @@
            (write-string tzs out)))
         ((and plus-flag (char= conv #\Y))
          (write-string (%pad-number tm-year (or width 4) #\0 t) out))
+        ((and plus-flag (char= conv #\C))
+         (write-string (%pad-number (floor tm-year 100) (or width 2) #\0 t 2)
+                       out))
         ((and (zerop colons) (find conv *strftime-convs*))
          (let ((res (%call-strftime (subseq format start next) tm-sap)))
            (if res

@@ -37,4 +37,5 @@
                              (src "ffi")
                              (src "common")
                              (src "signals")
-                             (src "time-format")))))
+                             (src "time-format")
+                             (src "popcount")))))
