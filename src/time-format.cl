@@ -104,7 +104,7 @@ or WIDTH is wider than the DIGITS the field usually has."
   (declare (type string string))
   ;; The strings are of any length.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (map 'string (lambda (c) (if (char<= #\a c #\z) (char-upcase c) c)) string))
+  (map 'string (lambda (c) (if (lowercase-char-p c :ascii) (char-upcase c) c)) string))
 
 (defun %long-strftime (fmt tm-sap)
   "Return what strftime makes of FMT, # and a directive, or NIL, with room for

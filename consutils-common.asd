@@ -16,6 +16,20 @@
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (require :sb-posix)
+  (let ((this-file (or *load-truename* *compile-file-truename*)))
+    (when this-file
+      (let* ((dir (make-pathname :directory (pathname-directory this-file)
+                                 :name nil :type nil))
+             (cc-asd (probe-file
+                      (merge-pathnames
+                       (make-pathname
+                        :directory '(:relative :up :up "character-classes")
+                        :name "character-classes" :type "asd")
+                       dir))))
+        (when cc-asd
+          (pushnew (make-pathname :directory (pathname-directory cc-asd)
+                                  :name nil :type nil)
+                   asdf:*central-registry* :test #'equal)))))
   (unless (find-package :consutils-common.system)
     (defpackage :consutils-common.system
       (:use :common-lisp :asdf))))
@@ -30,7 +44,7 @@
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"
   :version "0.1.0"
-  :depends-on ("sb-posix")
+  :depends-on ("sb-posix" "character-classes")
   :components ((:module "src"
                 :serial t
                 :components ((src "packages")

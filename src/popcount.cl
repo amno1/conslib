@@ -27,6 +27,9 @@
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (sb-c:defknown fpopcount ((unsigned-byte 64)) (integer 0 64)
       (sb-c:flushable sb-c:movable)
+    :overwrite-fndb-silently t)
+  (sb-c:defknown ftzcnt ((unsigned-byte 64)) (integer 0 64)
+      (sb-c:flushable sb-c:movable)
     :overwrite-fndb-silently t))
 
 #+x86-64 (in-package "SB-VM")
@@ -52,6 +55,27 @@
     (:result-types fixnum)
     (:generator 2
       (inst popcnt r x)
+      (inst shl r 1)))
+
+  (define-vop (consutils.common::ftzcnt-unboxed)
+    (:policy :fast-safe)
+    (:translate consutils.common:ftzcnt)
+    (:args (x :scs (unsigned-reg)))
+    (:arg-types unsigned-num)
+    (:results (r :scs (unsigned-reg)))
+    (:result-types unsigned-num)
+    (:generator 2
+      (inst tzcnt r x)))
+
+  (define-vop (consutils.common::ftzcnt-boxed)
+    (:policy :fast-safe)
+    (:translate consutils.common:ftzcnt)
+    (:args (x :scs (unsigned-reg)))
+    (:arg-types unsigned-num)
+    (:results (r :scs (any-reg)))
+    (:result-types fixnum)
+    (:generator 2
+      (inst tzcnt r x)
       (inst shl r 1))))
 
 (in-package :consutils.common)
@@ -63,5 +87,12 @@
   "Return the number of one bits in X."
   (declare (type (unsigned-byte 64) x))
   (logcount x))
+
+(defun ftzcnt (x)
+  "Return the trailing zero bit count of 64-bit unsigned X (64 when X is 0)."
+  (declare (type (unsigned-byte 64) x))
+  (if (zerop x)
+      64
+      (fpopcount (logand (lognot x) (1- x)))))
 
 ;;; popcount.cl ends here

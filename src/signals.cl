@@ -55,7 +55,7 @@
   ;; The result is built by the generic MAP.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (map 'string (lambda (c)
-                 (if (char<= #\a c #\z)
+                 (if (lowercase-char-p c :ascii)
                      (code-char (- (char-code c) 32))
                      c))
        string))
@@ -66,7 +66,7 @@
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (cond ((car (rassoc name *signal-table* :test #'string=)))
         ((and (plusp (length name))
-              (every #'c-isdigit-p name))
+              (every (lambda (c) (decimal-digit-char-p c :ascii)) name))
          (let ((v (parse-integer name)))
            (and (<= v +signum-max+) v)))))
 
@@ -80,7 +80,7 @@ is within LOW and HIGH."
           ((and (find (char name 5) "+-")
                 (>= len 7)
                 (loop for i from 6 below len
-                      always (c-isdigit-p (char name i))))
+                      always (decimal-digit-char-p (char name i) :ascii)))
            (let ((offset (parse-integer name :start 5)))
              (and (<= low offset high)
                   (+ base offset)))))))
@@ -124,7 +124,7 @@ status."
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (with-cstrings (operand)
     (let ((sig (if (and (plusp (length operand))
-                        (c-isdigit-p (char operand 0)))
+                        (decimal-digit-char-p (char operand 0) :ascii))
                    (%numeric-sig operand)
                    (%named-sig operand))))
       (and (<= 0 sig +signum-max+) sig))))

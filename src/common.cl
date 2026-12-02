@@ -42,6 +42,7 @@
 
 ;;; Locale categories of glibc.
 (defconstant +lc-ctype+ 0)
+(defconstant +codeset+ 14)
 (defconstant +lc-numeric+ 1)
 (defconstant +lc-time+ 2)
 (defconstant +at-fdcwd+ -100)
@@ -151,7 +152,7 @@ Only calls that already work during SBCL's startup are used here."
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let* ((text (%read-proc-status))
          (at (and text (search "SigIgn:" text)))
-         (start (and at (position-if (lambda (c) (digit-char-p c 16))
+         (start (and at (position-if #'hex-digit-char-p
                                      text :start (+ at 7)))))
     (if start
         (parse-integer text :start start :radix 16 :junk-allowed t)
@@ -291,6 +292,26 @@ program built on its own may read them as UTF-8 instead."
   (if (%byte-names-p)
       (string-bytes string)
       (to-octets string)))
+
+(declaim (ftype (function (string &optional fixnum fixnum)
+                          (values fixnum &optional))
+                system-length))
+(defun system-length (string &optional (start 0) (end (length string)))
+  "Return how many bytes STRING from START to END is to the system, as
+system-octets would give them."
+  (declare (type string string)
+           (type fixnum start end))
+  ;; The string is of any kind.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (if (%byte-names-p)
+      (- end start)
+      (loop for i of-type fixnum from start below end
+            for code = (char-code (char string i))
+            sum (cond ((< code #x80) 1)
+                      ((< code #x800) 2)
+                      ((< code #x10000) 3)
+                      (t 4))
+              of-type fixnum)))
 
 (defun name-external-format ()
   "Return the external format that names are read in."
@@ -508,26 +529,7 @@ empty ones unless KEEP-EMPTY is true."
           collect (subseq string start end)
         while end))
 
-(declaim (inline c-isspace-p c-isspace-byte-p c-isdigit-p path-separator-p))
-
-;; None of the built-ins does what C does.  DIGIT-CHAR-P also accepts digits
-;; outside ASCII, SB-UNICODE:WHITESPACE-P also accepts NEL and the no-break
-;; space, and there is no predicate for the path separator.
-(defun c-isspace-p (c)
-  "True if character C is ASCII whitespace (space, tab, LF, VT, FF, CR)."
-  (declare (type character c))
-  (let ((code (char-code c)))
-    (or (= code 32) (and (>= code 9) (<= code 13)))))
-
-(defun c-isspace-byte-p (b)
-  "True if byte B is ASCII whitespace, as C-ISSPACE-P is for characters."
-  (declare (type (unsigned-byte 8) b))
-  (or (= b 32) (<= 9 b 13)))
-
-(defun c-isdigit-p (c)
-  "True if character C is an ASCII decimal digit."
-  (declare (type character c))
-  (and (char>= c #\0) (char<= c #\9)))
+(declaim (inline path-separator-p))
 
 (defun path-separator-p (c)
   "Return T if C is the POSIX path separator."
@@ -1152,27 +1154,10 @@ program that takes no other options.  FAIL reports a bad option."
                      (return-from parse-standard-args (values nil key))))))
     (values operands nil)))
 
-(declaim (inline %hexp %octalp c-escape-byte)
-         (ftype (function ((or null fixnum))
-                          (values (or null (integer 0 15)) &optional))
-                %hexp)
-         (ftype (function ((or null fixnum))
-                          (values (or null (integer 0 7)) &optional))
-                %octalp)
+(declaim (inline c-escape-byte)
          (ftype (function (character)
                           (values (or null (unsigned-byte 8)) &optional))
                 c-escape-byte))
-
-(defun %hexp (b)
-  "Hexadecimal digit value (0..15) of byte B, or NIL."
-  (when b
-    (cond ((<= 48 b 57)  (- b 48))
-          ((<= 97 b 102) (- b 87))
-          ((<= 65 b 70)  (- b 55)))))
-
-(defun %octalp (b)
-  "Octal digit value (0..7) of byte B, or NIL."
-  (and b (<= 48 b 55) (- b 48)))
 
 (defun c-escape-byte (ch)
   "Byte value for a single-character C backslash escape CH, or NIL."
@@ -1403,17 +1388,22 @@ Returns NIL or an errno."
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (string-bytes (write-to-string n :base 10 :radix nil)))
 
+(defun out-quoted (octets style)
+  "Append the bytes OCTETS to *OUT*, quoted in STYLE."
+  (declare (type (simple-array (unsigned-byte 8) (*)) octets))
+  ;; Quoting gives back a string of bytes of any length.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (out-octets (string-bytes (quote-string octets style 0 nil
+                                          :escape-space nil))))
+
 (defun out-name (name &optional style)
   "Append the name NAME to *OUT*, quoted in STYLE if there is one."
   (declare (type string name))
   ;; The name is of any kind, and quoting gives back a string of bytes.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (cond (style
-         (out-octets (string-bytes
-                      (quote-string (system-octets name) style 0 nil
-                                    :escape-space nil))))
+  (cond (style (out-quoted (system-octets name) style))
         ;; ASCII needs no encoding, nor a vector of its own.
-        ((every (lambda (c) (< (char-code c) 128)) name)
+        ((every #'ascii-char-p name)
          (multiple-value-bind (data at) (%out-room (length name))
            (loop for c across name
                  for i fixnum from at
@@ -1612,6 +1602,18 @@ locale.  The strings hold one byte of the locale's text in each character."
     (if (and point (plusp (length point)))
         point
         ".")))
+
+(defun cached-decimal-point (cache)
+  "Return the decimal point of the locale.
+
+CACHE is NIL, or a list whose first element holds it once it has been asked
+for."
+  (declare (type list cache))
+  ;; The string is boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (if cache
+      (or (car cache) (setf (car cache) (decimal-point)))
+      (decimal-point)))
 
 (defun group-digits (digits)
   "Return DIGITS with the locale's thousands separators put in."
@@ -1844,12 +1846,12 @@ RIGHT.  Returns true if the quotes are needed."
     ((32 37 39 43 44 45 46 47 58 64 93 95) t)
     ;; # ~
     ((35 126) first)
-    (t (or (<= 48 b 57) (<= 65 b 90) (<= 97 b 122)))))
+    (t (alphanumeric-char-p (code-char b) :ascii))))
 
 (declaim (inline %shell-special-byte-p))
 (defun %shell-special-byte-p (b)
   (declare (type (unsigned-byte 8) b))
-  (or (c-isspace-byte-p b)
+  (or (whitespace-char-p (code-char b) :ascii)
       (%ascii-member-p b +shell-special-bytes+)))
 
 (defun %scan-shell-name (octets start end escape utf8 colon)

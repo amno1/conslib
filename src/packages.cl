@@ -18,6 +18,13 @@
 
 (defpackage #:consutils.common
   (:use #:cl)
+  (:import-from #:character-classes
+   #:alphanumeric-char-p
+   #:ascii-char-p
+   #:decimal-digit-char-p
+   #:hex-digit-char-p
+   #:lowercase-char-p
+   #:whitespace-char-p)
   (:export
    #:signal-number
    #:sig-to-str
@@ -69,6 +76,7 @@
    #:write-time-format
    #:write-name-lines
    #:out-name
+   #:out-quoted
    #:integer-octets
    #:+sizeof-timespec+
    #:+clock-realtime+
@@ -80,6 +88,7 @@
    #:%timegm
    #:%nl-langinfo
    #:fpopcount
+   #:ftzcnt
    #:split-string
    #:%pread
    #:%copy-file-range
@@ -109,6 +118,7 @@
    #:s64
    #:octets
    #:+lc-ctype+
+   #:+codeset+
    #:+lc-numeric+
    #:+lc-time+
    #:+lc-all+
@@ -126,9 +136,6 @@
    #:utsname-strings
    #:strerror
    #:clear-errno
-   #:c-isspace-p
-   #:c-isspace-byte-p
-   #:c-isdigit-p
    #:+unix-to-universal+
    #:path-separator-p
    #:utf8-locale-p
@@ -157,6 +164,7 @@
    #:last-component-start
    #:readlink-string
    #:decimal-point
+   #:cached-decimal-point
    #:program-basename
    #:*program-name*
    #:*invocation-name*
@@ -169,6 +177,7 @@
    #:maybe-exit
    #:string-bytes
    #:system-octets
+   #:system-length
    #:system-string
    #:name-external-format
    #:write-names
@@ -205,8 +214,6 @@
    #:flush-output-buffer
    #:write-all
    #:write-octets
-   #:%hexp
-   #:%octalp
    #:c-escape-byte
    #:alloc-c-argv
    #:free-c-argv
@@ -378,6 +385,9 @@
 
 (defpackage #:consutils.util
   (:use #:cl)
+  (:import-from #:character-classes
+   #:ascii-char-p
+   #:whitespace-char-p)
   (:import-from #:consutils.common
    #:cstring
    #:quote-arg
@@ -387,9 +397,6 @@
    #:utsname-strings
    #:strerror
    #:clear-errno
-   #:c-isspace-p
-   #:c-isspace-byte-p
-   #:c-isdigit-p
    #:%getenv
    #:program-basename
    #:match-long-option
