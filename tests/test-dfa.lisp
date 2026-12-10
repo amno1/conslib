@@ -123,6 +123,25 @@ table has SIZE entries."
   (dotimes (i 1000)
     (incf wrong (check (random-pattern 3) nil
                        (loop repeat 40 collect (random-line)) 96)))
+  ;; enough lines to be scanned in pieces side by side, few of them matching
+  (dotimes (i 1500)
+    (let ((lines (loop repeat (+ 20 (random 400))
+                       collect (if (zerop (random 60)) (random-line) "zz"))))
+      (incf wrong (check (random-pattern 3) nil
+                         (append lines (list (random-line)))))))
+  ;; a match on a last line without a newline, whatever is left for the last
+  ;; window: little of it leaves some of the four pieces empty
+  (let* ((regexp (compile-regexp "ab$" :dialect :ere))
+         (dfa (make-line-dfa regexp)))
+    (dotimes (before 4000)
+      (let* ((text (octets (format nil "~v@{zz~%~}ab" before t)))
+             (end (length text)))
+        (sb-sys:with-pinned-objects (text)
+          (let ((at (dfa-search dfa (sb-sys:vector-sap text) 0 end)))
+            (unless (and at (< at end))
+              (when (zerop wrong)
+                (format t "~d lines before the match: not found~%" before))
+              (incf wrong)))))))
   (format t "~d patterns, ~d wrong answers; ~d table clears, ~d gave up~%"
-          (+ patterns 1000) wrong *clears* *gave-up*)
+          (+ patterns 2500) wrong *clears* *gave-up*)
   (sb-ext:exit :code (if (zerop wrong) 0 1)))

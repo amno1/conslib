@@ -36,6 +36,12 @@
 (defconstant +dfa-first-size+ 4096
   "The entries a transition table begins with.")
 
+(defconstant +dfa-first-window+ 512
+  "The bytes scanned in one piece after a match.")
+
+(defconstant +dfa-last-window+ (* 64 1024)
+  "The most bytes scanned as four pieces side by side.")
+
 (defconstant +dfa-unknown+ 0)
 (defconstant +dfa-match+ 1)
 
@@ -52,6 +58,8 @@ where the row begins, plus two."
   (table (make-array 0 :element-type '(unsigned-byte 32))
    :type u32-vector)
   (limit +dfa-table-size+ :type fixnum)
+  ;; how far to look at a time, more the longer nothing has matched
+  (window +dfa-first-window+ :type fixnum)
   ;; for each row: the context, then the automaton's states
   (rows (make-array 64 :adjustable t :fill-pointer 0) :type vector)
   (numbers (make-hash-table :test 'equal) :type hash-table)
@@ -263,17 +271,17 @@ had to be cleared so often that the DFA is not worth it."
 
 ;;; Search
 
-(defun %run-dfa (dfa sap start end)
-  "Run DFA over SAP[START..END).  Return where it stopped and the entry there:
-+DFA-MATCH+ at a match, a state's if END was reached, nil if it gave up."
+(defun %run-dfa (dfa sap start end &optional (entry 2))
+  "Run DFA over SAP[START..END), beginning in the state ENTRY.  Return where it
+stopped and the entry there: +DFA-MATCH+ at a match, a state's if END was
+reached, nil if it gave up."
   (declare (type line-dfa dfa)
            (type sb-sys:system-area-pointer sap)
-           (type fixnum start end))
+           (type fixnum start end entry))
   (let ((table (dfa-table dfa))
         (classes (dfa-classes dfa))
-        (entry 2)
         (at start))
-    (declare (type fixnum entry at))
+    (declare (type fixnum at))
     (loop while (< at end)
           do (let* ((byte (sb-sys:sap-ref-8 sap at))
                     (next (aref table (+ entry -2 (aref classes byte)))))
@@ -290,6 +298,167 @@ had to be cleared so often that the DFA is not worth it."
                (incf at)))
     (values at entry)))
 
+;;; Four pieces side by side
+;;;
+;;; Each step of the DFA waits for the one before it, so a processor has time
+;;; to spare, which the steps of other lines can use.  The input is cut into
+;;; four pieces at ends of lines, and a byte of each is taken in turn.
+
+(defstruct (lanes (:conc-name lane-) (:copier nil) (:predicate nil))
+  "Where each of the four pieces is, where it ends, and its state."
+  (at (make-array 4 :element-type 'fixnum) :type (simple-array fixnum (4)))
+  (end (make-array 4 :element-type 'fixnum) :type (simple-array fixnum (4)))
+  (entry (make-array 4 :element-type 'fixnum :initial-element 2)
+   :type (simple-array fixnum (4))))
+
+(defun %cut (sap start stop)
+  "Return the four pieces of the lines SAP[START..STOP)."
+  (declare (type sb-sys:system-area-pointer sap)
+           (type (unsigned-byte 48) start stop))
+  (let ((lanes (make-lanes))
+        (size (floor (the (unsigned-byte 48) (- stop start)) 4))
+        (from start))
+    (declare (type (unsigned-byte 48) size from))
+    (dotimes (i 4 lanes)
+      (let* ((aim (min stop (max from (+ start (* (1+ i) size)))))
+             (newline (if (< i 3)
+                          (simd-find-u8-sap-forward sap aim stop 10)
+                          -1))
+             (to (if (< newline 0) stop (1+ newline))))
+        (declare (type (unsigned-byte 48) aim to)
+                 (type fixnum newline))
+        (setf (aref (lane-at lanes) i) from
+              (aref (lane-end lanes) i) to
+              from to)))))
+
+(defun %steps-left (lanes)
+  "The bytes that all four pieces still have."
+  (declare (type lanes lanes))
+  (loop for i of-type fixnum below 4
+        minimize (the fixnum (- (aref (lane-end lanes) i)
+                                (aref (lane-at lanes) i)))))
+
+(defun %side-by-side (dfa sap lanes)
+  "Step the four pieces of LANES while all are in states made before and none
+has matched or ended."
+  (declare (type line-dfa dfa)
+           (type sb-sys:system-area-pointer sap)
+           (type lanes lanes))
+  (let* ((table (dfa-table dfa))
+         (classes (dfa-classes dfa))
+         (i (aref (lane-at lanes) 0))
+         (j (aref (lane-at lanes) 1))
+         (k (aref (lane-at lanes) 2))
+         (l (aref (lane-at lanes) 3))
+         (a (aref (lane-entry lanes) 0))
+         (b (aref (lane-entry lanes) 1))
+         (c (aref (lane-entry lanes) 2))
+         (d (aref (lane-entry lanes) 3)))
+    (declare (type fixnum i j k l a b c d))
+    (macrolet ((next (entry at)
+                 `(aref table (+ ,entry -2
+                                 (aref classes (sb-sys:sap-ref-8 sap ,at))))))
+      (loop repeat (the fixnum (%steps-left lanes))
+            do (let ((w (next a i))
+                     (x (next b j))
+                     (y (next c k))
+                     (z (next d l)))
+                 (when (or (<= w +dfa-match+) (<= x +dfa-match+)
+                           (<= y +dfa-match+) (<= z +dfa-match+))
+                   (return))
+                 (setf a w b x c y d z)
+                 (incf i) (incf j) (incf k) (incf l))))
+    (setf (aref (lane-at lanes) 0) i
+          (aref (lane-at lanes) 1) j
+          (aref (lane-at lanes) 2) k
+          (aref (lane-at lanes) 3) l
+          (aref (lane-entry lanes) 0) a
+          (aref (lane-entry lanes) 1) b
+          (aref (lane-entry lanes) 2) c
+          (aref (lane-entry lanes) 3) d)))
+
+(defun %finish-lanes (dfa sap lanes count)
+  "Run the first COUNT pieces of LANES to their ends, one after another.  Return
+where the first of them matched and +DFA-MATCH+, or else where the last ended
+and its state, which is nil if the DFA gave up."
+  (declare (type line-dfa dfa)
+           (type lanes lanes)
+           (type (integer 0 4) count))
+  (let ((at 0)
+        (entry 2)
+        (clears (dfa-clears dfa)))
+    (declare (type fixnum at clears))
+    (dotimes (i count (values at entry))
+      ;; a cleared table has forgotten the states of the other pieces
+      (unless (= clears (dfa-clears dfa))
+        (return (values (aref (lane-at lanes) i) nil)))
+      (multiple-value-setq (at entry)
+        (%run-dfa dfa sap (aref (lane-at lanes) i) (aref (lane-end lanes) i)
+                  (aref (lane-entry lanes) i)))
+      ;; the pieces after one that ends where the input does are empty, and
+      ;; the state that counts at the end is its own
+      (when (or (not entry)
+                (= (the fixnum entry) +dfa-match+)
+                (= (aref (lane-end lanes) i) (aref (lane-end lanes) 3)))
+        (return (values at entry))))))
+
+(defun %step-lanes (dfa sap lanes)
+  "Take one byte of each of the pieces of LANES, making states as needed.
+Return the number of a piece that matched, :lost if the states of LANES can no
+longer be told, or nil."
+  (declare (type line-dfa dfa)
+           (type sb-sys:system-area-pointer sap)
+           (type lanes lanes))
+  (let ((clears (dfa-clears dfa)))
+    (dotimes (i 4)
+      (let* ((entry (aref (lane-entry lanes) i))
+             (byte (sb-sys:sap-ref-8 sap (aref (lane-at lanes) i)))
+             (next (aref (dfa-table dfa)
+                         (+ entry -2 (aref (dfa-classes dfa) byte)))))
+        (when (= next +dfa-unknown+)
+          (setf next (%make-transition dfa entry byte))
+          (unless (and next (= clears (dfa-clears dfa)))
+            (return-from %step-lanes :lost)))
+        (when (= next +dfa-match+)
+          (return-from %step-lanes i))
+        (setf (aref (lane-entry lanes) i) next)
+        (incf (aref (lane-at lanes) i))))))
+
+(defun %run-window (dfa sap start stop)
+  "As %RUN-DFA over the lines SAP[START..STOP), four pieces at a time."
+  (declare (type line-dfa dfa)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum start stop))
+  (let ((lanes (%cut sap start stop)))
+    (declare (dynamic-extent lanes))
+    (loop
+      (%side-by-side dfa sap lanes)
+      (when (zerop (the fixnum (%steps-left lanes)))
+        (return (%finish-lanes dfa sap lanes 4)))
+      (let ((event (%step-lanes dfa sap lanes)))
+        (cond ((eq event :lost)
+               (return (%run-dfa dfa sap start stop)))
+              (event
+               ;; only a match in an earlier piece comes before this one
+               (let ((match (aref (lane-at lanes) event)))
+                 (multiple-value-bind (at entry)
+                     (%finish-lanes dfa sap lanes event)
+                   (return (if (and (plusp (the fixnum event))
+                                    (or (not entry)
+                                        (= (the fixnum entry) +dfa-match+)))
+                               (values at entry)
+                               (values match +dfa-match+)))))))))))
+
+(defun %window-end (sap start end size)
+  "Where the line ends that is SIZE bytes or more past START, or END."
+  (declare (type sb-sys:system-area-pointer sap)
+           (type fixnum start end size))
+  (if (<= (- end start) size)
+      end
+      (let ((newline (simd-find-u8-sap-forward sap (+ start size) end 10)))
+        (declare (type fixnum newline))
+        (if (< newline 0) end (1+ newline)))))
+
 (defun dfa-search (dfa sap start end)
   "Look in SAP[START..END), whose lines end with newlines but maybe the last,
 for a line the regexp of DFA may match.  START begins a line.
@@ -297,17 +466,33 @@ for a line the regexp of DFA may match.  START begins a line.
 Return a position in the first such line, or END if there is none.  Return nil
 if the DFA gave up, and cannot tell."
   (declare (type line-dfa dfa)
+           (type sb-sys:system-area-pointer sap)
            (type fixnum start end))
-  (multiple-value-bind (at entry) (%run-dfa dfa sap start end)
-    (declare (type fixnum at))
-    (incf (dfa-scanned dfa) (- at start))
-    (cond ((not entry) nil)
-          ((= (the fixnum entry) +dfa-match+) at)
-          ;; the last line has no newline to show its end
-          ((and (> end start)
-                (/= (sb-sys:sap-ref-8 sap (1- end)) 10)
-                (= (%next-entry dfa entry 10) +dfa-match+))
-           (1- end))
-          (t end))))
+  (let ((from start))
+    (declare (type fixnum from))
+    (loop
+      (let* ((size (dfa-window dfa))
+             (stop (%window-end sap from end size)))
+        (declare (type fixnum size stop))
+        (multiple-value-bind (at entry)
+            (if (> size +dfa-first-window+)
+                (%run-window dfa sap from stop)
+                (%run-dfa dfa sap from stop))
+          (declare (type fixnum at))
+          (incf (dfa-scanned dfa) (max 0 (- at from)))
+          (unless entry
+            (return nil))
+          (when (= (the fixnum entry) +dfa-match+)
+            (setf (dfa-window dfa) +dfa-first-window+)
+            (return at))
+          (setf (dfa-window dfa) (min +dfa-last-window+ (* 2 size)))
+          (when (= stop end)
+            ;; the last line has no newline to show its end
+            (return (if (and (> end start)
+                             (/= (sb-sys:sap-ref-8 sap (1- end)) 10)
+                             (= (%next-entry dfa entry 10) +dfa-match+))
+                        (1- end)
+                        end)))
+          (setf from stop))))))
 
 ;;; regex-dfa.cl ends here
