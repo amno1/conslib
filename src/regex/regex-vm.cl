@@ -790,6 +790,19 @@ bytes of RUN there, if it is in one."
             do (incf next)))
     next))
 
+(declaim (inline %next-start))
+(defun %next-start (run sap utf8 position stop)
+  "The next position to try after POSITION: past its run of RUN, or else past
+its character, as no match begins within one."
+  (declare (type (or null simple-bit-vector) run)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum position stop))
+  (if (and utf8
+           (< position stop)
+           (>= (sb-sys:sap-ref-8 sap position) 128))
+      (nth-value 1 (utf8-decode-sap sap position stop))
+      (%past-run run sap position stop)))
+
 (defun search-sap (regexp sap start limit beg end stop registers)
   "Search SAP for REGEXP starting at START up to LIMIT (inclusive/exclusive as
 with regexp-search: FORWARD when START <= LIMIT). Returns match start or NIL."
@@ -804,6 +817,7 @@ with regexp-search: FORWARD when START <= LIMIT). Returns match start or NIL."
          (kind (pf-kind pf))
          (forward (<= start limit))
          (run (re-lead-run regexp))
+         (utf8 (re-utf8 regexp))
          ;; the start positions share one stack and one record of choices
          (*kept-stack* (list #()))
          (*kept-memo* (cons nil -1)))
@@ -824,14 +838,14 @@ with regexp-search: FORWARD when START <= LIMIT). Returns match start or NIL."
                   (return candidate))
                 (setf position (cond ((not forward) (1- candidate))
                                      ((<= m -3) (- -2 m))
-                                     (t (%past-run run sap candidate stop))))
+                                     (t (%next-start run sap utf8
+                                                     candidate stop))))
                 (when (if forward (> position limit) (= candidate limit))
                   (return nil))))))
         (let ((lo (re-fastmap-lo regexp))
               (hi (re-fastmap-hi regexp))
               (others (re-fastmap-non-ascii regexp))
               (case-fold (re-case-fold regexp))
-              (utf8 (re-utf8 regexp))
               (anywhere (re-can-be-null regexp)))
           (declare (type (unsigned-byte 64) lo hi))
           (let ((position start))
@@ -857,8 +871,8 @@ with regexp-search: FORWARD when START <= LIMIT). Returns match start or NIL."
                 (when (= position limit)
                   (return nil))
                 (setf position (cond ((not forward) (1- position))
-                                     (tried (%past-run run sap position stop))
-                                     (t (1+ position))))
+                                     (t (%next-start (and tried run) sap utf8
+                                                     position stop))))
                 (when (and forward (> position limit))
                   (return nil)))))))))
 
