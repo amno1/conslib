@@ -280,8 +280,21 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
     (or (cdr (assoc name *char-class-names* :test #'string=))
         (re-error "Invalid character class name"))))
 
+(defun %folded-class (class case-fold)
+  "The class to match for CLASS: :upper and :lower are both :alpha if
+CASE-FOLD, as in GNU, as not every letter has the other case."
+  (declare (type fixnum class))
+  (flet ((named (name)
+           (cdr (assoc name *char-class-names* :test #'string=))))
+    (if (and case-fold
+             (or (eql class (named "upper"))
+                 (eql class (named "lower"))))
+        (named "alpha")
+        class)))
+
 (defun parse-set-class (parser set stop)
-  (let ((class (class-number parser (+ (rp-pos parser) 2) stop)))
+  (let ((class (%folded-class (class-number parser (+ (rp-pos parser) 2) stop)
+                              (sb-set-case-fold set))))
     (when (= (+ stop 2) (rp-end parser))
       (unmatched-bracket))
     (setf (rp-pos parser) (+ stop 2))
