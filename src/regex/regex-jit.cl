@@ -36,7 +36,10 @@
     (:temporary (:sc sb-vm::sap-reg      :offset sb-vm::r9-offset  :from :eval :to :result) r9)
     (:temporary (:sc sb-vm::unsigned-reg :offset sb-vm::r10-offset :from :eval :to :result) r10)
     (:temporary (:sc sb-vm::unsigned-reg :offset sb-vm::r11-offset :from :eval :to :result) r11)
-    (:ignore r10 r11)
+    ;; the skip to one byte uses these
+    (:temporary (:sc sb-vm::double-reg :offset 0 :from :eval :to :result) xmm0)
+    (:temporary (:sc sb-vm::double-reg :offset 1 :from :eval :to :result) xmm1)
+    (:ignore r10 r11 xmm0 xmm1)
     (:results (res :scs (sb-vm::signed-reg)))
     (:result-types sb-vm::signed-num)
     (:generator 10
@@ -235,6 +238,48 @@
         ((= len 1) (xb-bytes* xb #x48 #xff #xc6))
         ((< len 128) (xb-bytes* xb #x48 #x83 #xc6 len))
         (t (xb-bytes* xb #x48 #x81 #xc6) (xb-u32 xb len)))))
+
+  (defun emit-skip-to-byte (xb byte labels)
+    "Move RSI to the first BYTE at or after it, or to R8, sixteen at a time.
+
+Sixteen bytes are read past R8 too, where they stay in the page."
+    (let ((top (gensym "SB"))
+          (found (gensym "SBF"))
+          (single (gensym "SBS"))
+          (done (gensym "SBD")))
+      ;; mov eax, byte * #x01010101 ; movd xmm0, eax ; pshufd xmm0, xmm0, 0
+      (xb-u8 xb #xb8)
+      (xb-u32 xb (* byte #x01010101))
+      (xb-bytes* xb #x66 #x0f #x6e #xc0 #x66 #x0f #x70 #xc0 #x00)
+      (setf (gethash top labels) (xb-pos xb))
+      ;; cmp rsi, r8 ; jae done
+      (xb-bytes* xb #x4c #x39 #xc6)
+      (xb-jcc32 xb #x83 done)
+      ;; mov eax, edi ; add eax, esi ; and eax, #xfff ; cmp eax, #xff0
+      (xb-bytes* xb #x89 #xf8 #x01 #xf0 #x25 #xff #x0f #x00 #x00
+                 #x3d #xf0 #x0f #x00 #x00)
+      (xb-jcc32 xb #x87 single)
+      ;; movdqu xmm1, [rdi+rsi] ; pcmpeqb xmm1, xmm0 ; pmovmskb eax, xmm1
+      (xb-bytes* xb #xf3 #x0f #x6f #x0c #x37 #x66 #x0f #x74 #xc8
+                 #x66 #x0f #xd7 #xc1)
+      ;; test eax, eax ; jnz found ; add rsi, 16
+      (xb-bytes* xb #x85 #xc0)
+      (xb-jcc32 xb #x85 found)
+      (xb-bytes* xb #x48 #x83 #xc6 #x10)
+      (xb-jmp32 xb top)
+      ;; bsf eax, eax ; add rsi, rax
+      (setf (gethash found labels) (xb-pos xb))
+      (xb-bytes* xb #x0f #xbc #xc0 #x48 #x01 #xc6)
+      (xb-jmp32 xb done)
+      ;; at the end of a page: cmp byte [rdi+rsi], byte ; je done ; inc rsi
+      (setf (gethash single labels) (xb-pos xb))
+      (xb-bytes* xb #x80 #x3c #x37 byte)
+      (xb-jcc32 xb #x84 done)
+      (xb-bytes* xb #x48 #xff #xc6)
+      (xb-jmp32 xb top)
+      ;; cmp rsi, r8 ; cmova rsi, r8
+      (setf (gethash done labels) (xb-pos xb))
+      (xb-bytes* xb #x4c #x39 #xc6 #x49 #x0f #x47 #xf0)))
 
   (defun emit-charset-test (xb cs case-fold labels fail-label)
     "Test byte in EAX against ASCII-only RE-CHARSET CS; jump to FAIL-LABEL on miss."
@@ -605,6 +650,10 @@ Populates RE-JIT-SAP / RE-JIT-PF-SAP / RE-JIT-PF-SKIP on REGEXP."
                       (emit-check-avail xb 1 fail)
                       (emit-set-test xb op cs utf8 case-fold labels fail)
                       (xb-bytes* xb #x48 #xff #xc6)))
+                   ;; all but one byte, UTF-8 characters included
+                   ((and (= op +re-skip-charset+)
+                         (eq (cs-skip-kind (svref consts a)) :byte))
+                    (emit-skip-to-byte xb (cs-skip-byte (svref consts a)) labels))
                    ((or (= op +re-skip-charset+) (= op +re-skip-syntax+) (= op +re-skip-notsyntax+))
                     (let ((cs (cond ((= op +re-skip-charset+) (svref consts a))
                                     ((= op +re-skip-syntax+) (%jit-syntax-cs a nil))
