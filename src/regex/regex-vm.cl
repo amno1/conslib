@@ -742,16 +742,6 @@ Returns the exclusive match end position, or -1."
                    do (incf pc (1+ (svref *re-opcode-extras* op))))))
     (equal ops (list +re-exactn+ +re-succeed+))))
 
-(defun required-string-p (regexp)
-  "True if REGEXP has a string that REQUIRED-STRING-POSITION can look for, and
-it is longer than one byte, so likely to pass over most lines."
-  (declare (type compiled-regexp regexp))
-  (let* ((prefilter (re-prefilter regexp))
-         (pf (if (member (pf-kind prefilter) '(:literal :lead-cs-literal))
-                 prefilter
-                 (re-required regexp))))
-    (and pf (> (length (the ub8-vector (pf-lit pf))) 1))))
-
 (defun required-string-position (regexp sap from stop)
   "Return where the string every match of REGEXP has next begins in
 SAP[FROM..STOP), STOP if nowhere, or NIL if REGEXP has no such string."

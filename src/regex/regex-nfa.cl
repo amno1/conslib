@@ -143,37 +143,19 @@ WANTED is nil, then NEXT."
 
 ;;; The tree
 
-(defun %repetition (node)
-  "How the regexp NODE repeats: 0 not without bound, 1 so, 2 so with a
-repetition inside."
-  (declare (type list node))
-  (flet ((most (nodes)
-           (loop for part in nodes
-                 maximize (the (integer 0 2) (%repetition part)))))
-    (case (first node)
-      (:group (%repetition (third node)))
-      ((:seq :alt) (most (rest node)))
-      (:repeat (let ((inside (%repetition (second node))))
-                 (cond ((>= (the fixnum (fourth node)) 0) inside)
-                       ((%repeats-p (second node)) 2)
-                       (t 1))))
-      (t 0))))
-
-(defun %repeats-p (node)
-  "True if there is a repetition anywhere in NODE."
+(defun %unbounded-p (node)
+  "True if there is a repetition without bound in NODE."
   (declare (type list node))
   (case (first node)
-    (:repeat t)
-    (:group (%repeats-p (third node)))
-    ((:seq :alt) (some #'%repeats-p (rest node)))))
+    (:group (%unbounded-p (third node)))
+    ((:seq :alt) (some #'%unbounded-p (rest node)))
+    (:repeat (or (< (the fixnum (fourth node)) 0)
+                 (%unbounded-p (second node))))))
 
-(defun regexp-repetition (regexp)
-  "NIL if REGEXP repeats nothing without bound, :NESTED if what it so repeats
-repeats something itself, else :SIMPLE."
+(defun regexp-repeats-p (regexp)
+  "True if REGEXP repeats something without bound."
   (declare (type compiled-regexp regexp))
-  (case (%repetition (re-ast regexp))
-    (1 :simple)
-    (2 :nested)))
+  (and (%unbounded-p (re-ast regexp)) t))
 
 (defun %nfa-star (nfa body next)
   "States that take BODY any number of times, then NEXT."

@@ -107,11 +107,10 @@
    #:prefilter-candidate-sap
    #:rarest-two
    #:required-string-position
-   #:required-string-p
    #:line-dfa
    #:make-line-dfa
    #:dfa-search
-   #:regexp-repetition
+   #:regexp-repeats-p
    #:plain-string-p
    #:re-can-be-null
    #:re-case-fold
