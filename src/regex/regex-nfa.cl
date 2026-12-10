@@ -40,7 +40,9 @@ byte set or the assertion; NEXT and OTHER the states that follow."
   (next (make-array 64 :adjustable t :fill-pointer 0) :type vector)
   (other (make-array 64 :adjustable t :fill-pointer 0) :type vector)
   (case-fold nil :type boolean)
-  (utf8 t :type boolean))
+  (utf8 t :type boolean)
+  ;; the automaton reads from right to left
+  (backward nil :type boolean))
 
 (defun %nfa-state (nfa kind arg next &optional (other -1))
   "Add a state to NFA and return its number."
@@ -72,7 +74,9 @@ byte set or the assertion; NEXT and OTHER the states that follow."
 (defun %high-run (nfa next)
   "States that take a high byte and any continuation bytes, then NEXT."
   (let ((again (%nfa-state nfa :split nil -1 next)))
-    (setf (aref (nfa-next nfa) again) (%bytes nfa #x80 #xBF again))
+    ;; read backwards, the first byte of a character comes last
+    (setf (aref (nfa-next nfa) again)
+          (%bytes nfa #x80 (if (nfa-backward nfa) #xFF #xBF) again))
     (%bytes nfa #x80 #xFF again)))
 
 (defun %character (nfa ascii high next)
@@ -108,7 +112,10 @@ character that is not ASCII."
                             (alpha-char-p (code-char code)))
                        next)))
         ((nfa-case-fold nfa) (%high-run nfa next))
-        (t (loop for byte in (reverse (code-to-utf8-bytes code (nfa-utf8 nfa)))
+        (t (loop with bytes = (code-to-utf8-bytes code (nfa-utf8 nfa))
+                 for byte in (if (nfa-backward nfa)
+                                 (coerce bytes 'list)
+                                 (reverse (coerce bytes 'list)))
                  do (setf next (%bytes nfa byte byte next))
                  finally (return next)))))
 
@@ -207,12 +214,34 @@ WANTED is nil, then NEXT."
     (:repeat (%nfa-repeat nfa (second node) (third node) (fourth node)
                           next))))
 
-(defun build-nfa (ast case-fold utf8)
+(defun %reversed (node)
+  "The tree NODE with everything in the opposite order."
+  (declare (type list node))
+  (case (first node)
+    (:seq (cons :seq (reverse (mapcar #'%reversed (rest node)))))
+    (:alt (cons :alt (mapcar #'%reversed (rest node))))
+    (:group (list :group (second node) (%reversed (third node))))
+    (:repeat (list* :repeat (%reversed (second node)) (cddr node)))
+    (:assert (list :assert (case (second node)
+                             (:bol :eol)
+                             (:eol :bol)
+                             (:bos :eos)
+                             (:eos :bos)
+                             (:wordbeg :wordend)
+                             (:wordend :wordbeg)
+                             (t (second node)))))
+    (t node)))
+
+(defun build-nfa (ast case-fold utf8 &optional backward)
   "The automaton of the parsed regexp AST, and its first state, or nil if it
-would be too large.  CASE-FOLD and UTF8 are as the regexp was compiled."
+would be too large.  CASE-FOLD and UTF8 are as the regexp was compiled.  The
+automaton reads from right to left if BACKWARD."
   (catch 'too-large
-    (let ((nfa (make-nfa :case-fold (and case-fold t) :utf8 (and utf8 t))))
+    (let ((nfa (make-nfa :case-fold (and case-fold t) :utf8 (and utf8 t)
+                         :backward (and backward t))))
       (values nfa
-              (%nfa-node nfa ast (%nfa-state nfa :match nil -1))))))
+              (%nfa-node nfa
+                         (if backward (%reversed ast) ast)
+                         (%nfa-state nfa :match nil -1))))))
 
 ;;; regex-nfa.cl ends here

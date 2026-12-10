@@ -88,13 +88,15 @@ where the row begins, plus two."
               (t (setf (aref classes byte) (length firsts))
                  (setf firsts (append firsts (list byte)))))))))
 
-(defun make-line-dfa (regexp &optional (size +dfa-table-size+))
+(defun make-line-dfa (regexp &optional (size +dfa-table-size+) backward)
   "A DFA for REGEXP, or nil if it would be too large.  SIZE is how many entries
-its transition table may grow to.  It is for one thread."
+its transition table may grow to.  It is for one thread.  If BACKWARD, it
+reads from where a match ends towards where it begins."
   (declare (type compiled-regexp regexp)
            (type fixnum size))
   (multiple-value-bind (nfa start)
-      (build-nfa (re-ast regexp) (re-case-fold regexp) (re-utf8 regexp))
+      (build-nfa (re-ast regexp) (re-case-fold regexp) (re-utf8 regexp)
+                 backward)
     (when nfa
       (let* ((classes (make-array 256 :element-type '(unsigned-byte 8)))
              (dfa (%make-line-dfa
@@ -175,7 +177,15 @@ The second value is true if the match state is reached."
   (clrhash (dfa-numbers dfa))
   (setf (fill-pointer (dfa-rows dfa)) 0
         (dfa-scanned dfa) 0)
-  (%add-row dfa :newline (list (dfa-start dfa))))
+  (let ((start (list (dfa-start dfa))))
+    (%add-row dfa :newline start)
+    ;; reading backwards begins after a match, whatever follows it, and
+    ;; ends in the state that has nowhere to go
+    (when (nfa-backward (dfa-nfa dfa))
+      (%add-row dfa :word start)
+      (%add-row dfa :other start)
+      (%add-row dfa :high start)
+      (%add-row dfa :other '()))))
 
 (defun %byte-context (byte)
   (declare (type (unsigned-byte 8) byte))
@@ -183,6 +193,12 @@ The second value is true if the match state is reached."
         ((>= byte 128) :high)
         ((word-code-p byte nil) :word)
         (t :other)))
+
+(declaim (inline %dead-entry))
+(defun %dead-entry (dfa)
+  "The entry of the state from which nothing matches, reading backwards."
+  (declare (type line-dfa dfa))
+  (+ 2 (* 4 (dfa-width dfa))))
 
 (defun %next-entry (dfa entry byte)
   "What the state ENTRY becomes on BYTE: another entry, or +DFA-MATCH+."
@@ -195,17 +211,19 @@ The second value is true if the match state is reached."
     (multiple-value-bind (takers matched)
         (%closure nfa (cdr row) (car row) after)
       (cond (matched +dfa-match+)
-            ((eq after :newline) 2)
-            (t (%add-row
-                dfa after
-                ;; a match may begin at any byte
-                (adjoin
-                 (dfa-start dfa)
-                 (loop for state in takers
-                       when (= 1 (sbit (the simple-bit-vector
-                                            (aref (nfa-args nfa) state))
-                                       byte))
-                         collect (aref (nfa-next nfa) state)))))))))
+            ((eq after :newline)
+             (if (nfa-backward nfa) (%dead-entry dfa) 2))
+            (t (let ((states
+                       (loop for state in takers
+                             when (= 1 (sbit (the simple-bit-vector
+                                                  (aref (nfa-args nfa) state))
+                                             byte))
+                               collect (aref (nfa-next nfa) state))))
+                 (cond ((not (nfa-backward nfa))
+                        ;; a match may begin at any byte
+                        (%add-row dfa after (adjoin (dfa-start dfa) states)))
+                       (states (%add-row dfa after states))
+                       (t (%dead-entry dfa)))))))))
 
 (defun %full-p (dfa)
   "True if the table of DFA may have no room for another state."
