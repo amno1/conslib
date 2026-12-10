@@ -2,8 +2,8 @@
 ;;; Copyright (C) 2026  Arthur Miller
 
 ;;; The lazy DFA against the matching engine: on random patterns and lines it
-;;; must not pass over a line the engine matches, and where both patterns and
-;;; line are plain ASCII it should find no others.
+;;; must not pass over a line the engine matches, and where it says that it is
+;;; certain it must find no others.
 ;;;
 ;;; Run: sbcl --script test-dfa.lisp
 
@@ -22,9 +22,10 @@
 
 (defvar *atoms*
   #("a" "b" "c" "x" " " "-" "." "[ab]" "[^ab]" "[a-c]" "[[:digit:]]" "\\w"
-    "\\W" "\\s" "é" "[é]" "1"))
+    "\\W" "\\s" "é" "[é]" "1" "\\S" "A" "[[:upper:]]" "[[:punct:]]"
+    "[^[:space:]]" "[[:alpha:]_]"))
 
-(defvar *edges* #("^" "$" "\\b" "\\B" "\\<" "\\>"))
+(defvar *edges* #("^" "$" "\\b" "\\B" "\\<" "\\>" "\\`" "\\'"))
 
 (defun pick (vector)
   (aref vector (random (length vector))))
@@ -45,8 +46,8 @@
     (t (format nil "(~a)\\1?" (random-pattern 0)))))
 
 (defun random-line ()
-  (let ((chars "aabbccxx  --11.éß_"))
-    (coerce (loop repeat (random 14) collect (char chars (random 18)))
+  (let ((chars "aabbccxx  --11.éß_AB"))
+    (coerce (loop repeat (random 14) collect (char chars (random 20)))
             'string)))
 
 (defun octets (string)
@@ -80,10 +81,9 @@
                  (setf start (1+ (or (position 10 text :start at) end))))))
     (nreverse found)))
 
-(defun exact-p (pattern line)
-  "True if the DFA has no reason to accept more than the engine."
-  (and (every (lambda (c) (< (char-code c) 128)) line)
-       (not (search "\\1" pattern))))
+(defun certain-p (dfa bytes)
+  (sb-sys:with-pinned-objects (bytes)
+    (dfa-certain-p dfa (sb-sys:vector-sap bytes) 0 (length bytes))))
 
 (defvar *gave-up* 0)
 (defvar *clears* 0)
@@ -106,7 +106,12 @@ table has SIZE entries."
             do (let ((real (engine-matches-p regexp (octets line)))
                      (said (and (member number found) t)))
                  (when (or (and real (not said))
-                           (and said (not real) (exact-p pattern line)))
+                           (and said (not real) (certain-p dfa (octets line)))
+                           ;; it should be, but for these two
+                           (not (or (certain-p dfa (octets line))
+                                    (search "\\1" pattern)
+                                    (notevery (lambda (c) (< (char-code c) 128))
+                                              line))))
                    (when (zerop wrong)
                      (format t "~s~:[~; -i~] on ~s: engine ~a, DFA ~a~%"
                              pattern case-fold line real said))

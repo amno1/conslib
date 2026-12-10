@@ -51,6 +51,8 @@
 where the row begins, plus two."
   (nfa nil :type nfa)
   (start 0 :type fixnum)
+  ;; a match found in an ASCII line is one the engine would find
+  (exact nil :type boolean)
   ;; bytes that no state tells apart share a column
   (classes (make-array 256 :element-type '(unsigned-byte 8))
    :type (simple-array (unsigned-byte 8) (256)))
@@ -110,6 +112,7 @@ reads from where a match ends towards where it begins."
              (dfa (%make-line-dfa
                    :nfa nfa
                    :start start
+                   :exact (not (%has-backref-p (re-ast regexp)))
                    :classes classes
                    :width (%byte-classes nfa classes)
                    :table (make-array (min size +dfa-first-size+)
@@ -494,5 +497,32 @@ if the DFA gave up, and cannot tell."
                         (1- end)
                         end)))
           (setf from stop))))))
+
+;;; Certainty
+
+(defun %ascii-p (sap start end)
+  "True if SAP[START..END) holds ASCII bytes only."
+  (declare (type sb-sys:system-area-pointer sap)
+           (type fixnum start end))
+  (let ((at start))
+    (declare (type fixnum at))
+    (loop while (<= (+ at 8) end)
+          do (when (logtest (sb-sys:sap-ref-64 sap at) #x8080808080808080)
+               (return-from %ascii-p nil))
+             (incf at 8))
+    (loop while (< at end)
+          do (when (>= (sb-sys:sap-ref-8 sap at) 128)
+               (return-from %ascii-p nil))
+             (incf at))
+    t))
+
+(defun dfa-certain-p (dfa sap start end)
+  "True if a match that DFA finds in the line SAP[START..END) is certain, so
+that the engine need not confirm it."
+  (declare (type line-dfa dfa)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum start end))
+  (and (dfa-exact dfa)
+       (%ascii-p sap start end)))
 
 ;;; regex-dfa.cl ends here

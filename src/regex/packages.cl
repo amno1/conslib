@@ -110,6 +110,7 @@
    #:line-dfa
    #:make-line-dfa
    #:dfa-search
+   #:dfa-certain-p
    #:suffix-check
    #:make-suffix-check
    #:suffix-may-match-p
