@@ -206,13 +206,16 @@
           when (string-equal key name) return value)))
 
 (defmacro define-sap-kernel (name parameters &rest options)
-  "Define NAME-forward and NAME-backward over (SAP START END . PARAMETERS)."
+  "Define NAME-forward and NAME-backward over (SAP START END . PARAMETERS).
+
+The option :reach is how far past a place the mask reads, less one vector."
   (let* ((pinned (kernel-option "pinned" options))
          (prepare (kernel-option "prepare" options))
          (mask (kernel-option "mask" options))
          (test (kernel-option "test" options))
          (declarations (kernel-option "declarations" options))
          (exact (kernel-option "exact" options))
+         (reach (or (kernel-option "reach" options) 0))
          (width (regex-simd-width 1))
          (forward (intern (concatenate 'string (string name) "-FORWARD")))
          (backward (intern (concatenate 'string (string name) "-BACKWARD"))))
@@ -225,14 +228,23 @@
                 (block kernel
                   ,@body
                   -1)))
-           (vectors (loop-form)
-             (if (zerop width)
-                 '()
-                 `((when (>= (- end start) ,width)
-                     ,(let ((inner `(let* (,@prepare) ,loop-form)))
+           (vectors (loop-form short-form)
+             (flet ((prepared (form)
+                      (let ((inner `(let* (,@prepare) ,form)))
                         (if pinned
                             `(sb-sys:with-pinned-objects ,pinned ,inner)
-                            inner)))))))
+                            inner))))
+               (if (zerop width)
+                   '()
+                   `((if (>= (- end start) ,width)
+                         ,(prepared loop-form)
+                         ,(prepared short-form))))))
+           ;; A range shorter than a vector is still read as one, where that
+           ;; stays in the page, and the places outside it are dropped.
+           (one-page (place)
+             `(<= (+ (logand (sb-sys:sap-int (sb-sys:sap+ sap ,place)) 4095)
+                     ,reach)
+                  ,(- 4096 width))))
       `(progn
          ,(definition
            forward
@@ -276,6 +288,23 @@
                                                    (type fixnum index))
                                           (when ,test (return-from kernel index))
                                           (setf mask (logand mask (1- mask)))))))
+                       (return-from kernel -1)))
+                  `(when (and (< start end) ,(one-page 'start))
+                     (let ((mask (logand (the (unsigned-byte 64) ,mask)
+                                         (1- (ash 1 (the (mod 64)
+                                                         (- end start)))))))
+                       (declare (type (unsigned-byte 64) mask))
+                       ,(if exact
+                            `(when (plusp mask)
+                               (return-from kernel
+                                 (+ i (the (mod 64) (ftzcnt mask)))))
+                            `(loop while (plusp mask)
+                                   do (let ((index (+ i (the (mod 64)
+                                                             (ftzcnt mask)))))
+                                        (declare (type fixnum index))
+                                        (when ,test (return-from kernel index))
+                                        (setf mask
+                                              (logand mask (1- mask))))))
                        (return-from kernel -1))))
                (loop while (< i end)
                      do (let ((index i))
@@ -327,6 +356,30 @@
                                           (setf mask (logandc2 mask
                                                                (ldb (byte 64 0)
                                                                     (ash 1 bit))))))))
+                       (return-from kernel -1)))
+                  `(when (and (< start end) ,(one-page `(- end ,width)))
+                     (let* ((i (- end ,width))
+                            (mask (logandc2
+                                   (the (unsigned-byte 64) ,mask)
+                                   (1- (ash 1 (the (mod 64)
+                                                   (- start i)))))))
+                       (declare (type fixnum i)
+                                (type (unsigned-byte 64) mask))
+                       (loop while (plusp mask)
+                             do (let* ((bit (1- (integer-length mask)))
+                                       (index (+ i bit)))
+                                  (declare (type (mod 64) bit)
+                                           (type fixnum index))
+                                  ,(if exact
+                                       `(return-from kernel index)
+                                       `(progn
+                                          (when ,test
+                                            (return-from kernel index))
+                                          (setf mask
+                                                (logandc2
+                                                 mask
+                                                 (ldb (byte 64 0)
+                                                      (ash 1 bit))))))))
                        (return-from kernel -1))))
                (loop while (> limit start)
                      do (decf limit)
@@ -405,6 +458,7 @@
 ;; Because rare-a, rare-b <= (1- (length literal)), (+ i rare-b width) <= chunk-end,
 ;; preventing over-read past the end of an mmap'd page.
 (define-sap-kernel simd-find-literal-sap (literal rare-a rare-b case-fold)
+  :reach (max rare-a rare-b)
   :declarations ((type ub8-vector literal)
                  (type fixnum rare-a rare-b))
   :prepare ((byte-a (aref literal rare-a))
