@@ -104,6 +104,7 @@
    #:pf-rare-b
    #:prefilter-candidate-sap
    #:rarest-two
+   #:required-string-position
    #:re-can-be-null
    #:re-case-fold
    #:re-consts

@@ -730,6 +730,27 @@ Returns the exclusive match end position, or -1."
                    (pf-rare-b required) (pf-case-fold required))
                   0))))))
 
+(defun required-string-position (regexp sap from stop)
+  "Return where the string every match of REGEXP has next begins in
+SAP[FROM..STOP), STOP if nowhere, or NIL if REGEXP has no such string."
+  (declare (type compiled-regexp regexp)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum from stop))
+  (let* ((prefilter (re-prefilter regexp))
+         (pf (if (member (pf-kind prefilter) '(:literal :lead-cs-literal))
+                 prefilter
+                 (re-required regexp))))
+    (when pf
+      (let* ((literal (the ub8-vector (pf-lit pf)))
+             (to (- (1+ stop) (length literal)))
+             (found (if (< from to)
+                        (simd-find-literal-sap-forward
+                         sap from to literal (pf-rare-a pf) (pf-rare-b pf)
+                         (pf-case-fold pf))
+                        -1)))
+        (declare (type fixnum to found))
+        (if (< found 0) stop found)))))
+
 (defun search-sap (regexp sap start limit beg end stop registers)
   "Search SAP for REGEXP starting at START up to LIMIT (inclusive/exclusive as
 with regexp-search: FORWARD when START <= LIMIT). Returns match start or NIL."
