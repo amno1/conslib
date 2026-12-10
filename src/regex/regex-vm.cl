@@ -743,25 +743,34 @@ Returns the exclusive match end position, or -1."
     (equal ops (list +re-exactn+ +re-succeed+))))
 
 (defun required-string-position (regexp sap from stop)
-  "Return where the string every match of REGEXP has next begins in
-SAP[FROM..STOP), STOP if nowhere, or NIL if REGEXP has no such string."
+  "Return where the string, or one of the strings, that every match of REGEXP
+has next begins in SAP[FROM..STOP), STOP if nowhere, or NIL if REGEXP has no
+such string."
   (declare (type compiled-regexp regexp)
            (type sb-sys:system-area-pointer sap)
            (type fixnum from stop))
   (let* ((prefilter (re-prefilter regexp))
-         (pf (if (member (pf-kind prefilter) '(:literal :lead-cs-literal))
+         (kind (pf-kind prefilter))
+         (pf (if (member kind '(:literal :lead-cs-literal :teddy))
                  prefilter
                  (re-required regexp))))
-    (when pf
-      (let* ((literal (the ub8-vector (pf-lit pf)))
-             (to (- (1+ stop) (length literal)))
-             (found (if (< from to)
-                        (simd-find-literal-sap-forward
-                         sap from to literal (pf-rare-a pf) (pf-rare-b pf)
-                         (pf-case-fold pf))
-                        -1)))
-        (declare (type fixnum to found))
-        (if (< found 0) stop found)))))
+    (cond ((not pf) nil)
+          ((eq kind :teddy)
+           (let ((found (simd-find-teddy-sap-forward
+                         sap from stop (pf-lit pf) (pf-teddy-wide0 pf)
+                         (pf-teddy-wide1 pf) (pf-teddy-min-len pf)
+                         (pf-case-fold pf))))
+             (if (< found 0) stop found)))
+          (t
+           (let* ((literal (the ub8-vector (pf-lit pf)))
+                  (to (- (1+ stop) (length literal)))
+                  (found (if (< from to)
+                             (simd-find-literal-sap-forward
+                              sap from to literal (pf-rare-a pf) (pf-rare-b pf)
+                              (pf-case-fold pf))
+                             -1)))
+             (declare (type fixnum to found))
+             (if (< found 0) stop found))))))
 
 (declaim (inline %past-run))
 (defun %past-run (run sap position stop)

@@ -487,6 +487,14 @@ The option :reach is how far past a place the mask reads, less one vector."
           thereis (and (<= n avail)
                        (literal-at-sap sap index lit case-fold)))))
 
+(declaim (inline teddy-first-byte-p))
+(defun teddy-first-byte-p (wide0 byte)
+  "True if some literal of the nibble tables WIDE0 may begin with BYTE."
+  (declare (type (simple-array (unsigned-byte 8) (128)) wide0)
+           (type (unsigned-byte 8) byte))
+  (/= 0 (logand (aref wide0 (logand byte 15))
+                (aref wide0 (+ 64 (ash byte -4))))))
+
 (defun simd-find-teddy-sap-forward (sap start stop literals wide0 wide1 min-len case-fold)
   "Find the first offset in [START, STOP) matching any literal in LITERALS, or -1."
   (declare (type sb-sys:system-area-pointer sap)
@@ -585,7 +593,8 @@ The option :reach is how far past a place the mask reads, less one vector."
                                   (setf mask (logand mask (1- mask)))))
                        (return-from simd-find-teddy-sap-forward -1)))))))))
     (loop while (< i limit)
-          do (when (teddy-match-at-sap sap i literals stop case-fold)
+          do (when (and (teddy-first-byte-p wide0 (sb-sys:sap-ref-8 sap i))
+                        (teddy-match-at-sap sap i literals stop case-fold))
                (return-from simd-find-teddy-sap-forward i))
              (incf i))
     -1))
