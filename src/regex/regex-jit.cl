@@ -281,6 +281,100 @@ Sixteen bytes are read past R8 too, where they stay in the page."
       (setf (gethash done labels) (xb-pos xb))
       (xb-bytes* xb #x4c #x39 #xc6 #x49 #x0f #x47 #xf0)))
 
+  (defun emit-word-test (xb back utf8 labels other)
+    "Jump to OTHER unless the byte at the position, or before it if BACK, is
+of a word.  Leave a character above 127 to the interpreter in UTF-8."
+    (if back
+        ;; movzx eax, byte [rdi+rsi-1]
+        (xb-bytes* xb #x0f #xb6 #x44 #x37 #xff)
+        ;; movzx eax, byte [rdi+rsi]
+        (xb-bytes* xb #x0f #xb6 #x04 #x37))
+    (when utf8
+      ;; cmp eax, #x7f ; ja :overflow
+      (xb-bytes* xb #x83 #xf8 #x7f)
+      (xb-jcc32 xb #x87 :overflow))
+    (emit-charset-test xb *jit-ascii-word-cs* nil labels other))
+
+  (defun emit-word-boundary (xb utf8 labels yes no)
+    "Jump to YES at a word boundary, else to NO."
+    (let ((inside (gensym "WB"))
+          (middle (gensym "WB"))
+          (outside (gensym "WB")))
+      ;; at BEG, a word must begin here
+      (xb-bytes* xb #x48 #x39 #xd6)       ; cmp rsi, rdx
+      (xb-jcc32 xb #x85 inside)
+      (xb-bytes* xb #x4c #x39 #xc6)       ; cmp rsi, r8
+      (xb-jcc32 xb #x83 no)
+      (emit-word-test xb nil utf8 labels no)
+      (xb-jmp32 xb yes)
+      ;; at END, a word must end here
+      (setf (gethash inside labels) (xb-pos xb))
+      (xb-bytes* xb #x48 #x39 #xce)       ; cmp rsi, rcx
+      (xb-jcc32 xb #x85 middle)
+      (emit-word-test xb t utf8 labels no)
+      (xb-jmp32 xb yes)
+      ;; else one side only is of a word
+      (setf (gethash middle labels) (xb-pos xb))
+      (emit-word-test xb t utf8 labels outside)
+      (emit-word-test xb nil utf8 labels yes)
+      (xb-jmp32 xb no)
+      (setf (gethash outside labels) (xb-pos xb))
+      (emit-word-test xb nil utf8 labels no)
+      (xb-jmp32 xb yes)))
+
+  (defun emit-word-edge (xb op utf8 labels fail)
+    "Emit the test of the opcode OP for a word boundary, start or end."
+    (let ((ok (gensym "WE")))
+      (cond ((= op +re-wordbound+)
+             (emit-word-boundary xb utf8 labels ok fail))
+            ((= op +re-notwordbound+)
+             (emit-word-boundary xb utf8 labels fail ok))
+            ((= op +re-wordbeg+)
+             (xb-bytes* xb #x4c #x39 #xc6)  ; cmp rsi, r8
+             (xb-jcc32 xb #x83 fail)
+             (emit-word-test xb nil utf8 labels fail)
+             (xb-bytes* xb #x48 #x39 #xd6)  ; cmp rsi, rdx
+             (xb-jcc32 xb #x84 ok)
+             (emit-word-test xb t utf8 labels ok)
+             (xb-jmp32 xb fail))
+            (t
+             (xb-bytes* xb #x48 #x39 #xd6)  ; cmp rsi, rdx
+             (xb-jcc32 xb #x84 fail)
+             (emit-word-test xb t utf8 labels fail)
+             (xb-bytes* xb #x48 #x39 #xce)  ; cmp rsi, rcx
+             (xb-jcc32 xb #x84 ok)
+             (emit-word-test xb nil utf8 labels ok)
+             (xb-jmp32 xb fail)))
+      (setf (gethash ok labels) (xb-pos xb))))
+
+  (defun emit-backref (xb group labels fail)
+    "Match again the bytes that GROUP holds, or jump to FAIL."
+    (let ((top (gensym "BR"))
+          (done (gensym "BR")))
+      ;; mov rax, [r9+first] ; mov r10, [r9+last] ; sar rax, 1 ; sar r10, 1
+      (xb-bytes* xb #x49 #x8b #x81) (xb-u32 xb (* 16 group))
+      (xb-bytes* xb #x4d #x8b #x91) (xb-u32 xb (+ (* 16 group) 8))
+      (xb-bytes* xb #x48 #xd1 #xf8 #x49 #xd1 #xfa)
+      ;; unset: test rax, rax ; js fail ; test r10, r10 ; js fail
+      (xb-bytes* xb #x48 #x85 #xc0)
+      (xb-jcc32 xb #x88 fail)
+      (xb-bytes* xb #x4d #x85 #xd2)
+      (xb-jcc32 xb #x88 fail)
+      ;; sub r10, rax ; jle done
+      (xb-bytes* xb #x49 #x29 #xc2)
+      (xb-jcc32 xb #x8e done)
+      ;; mov r11, rsi ; add r11, r10 ; cmp r11, r8 ; jg fail
+      (xb-bytes* xb #x49 #x89 #xf3 #x4d #x01 #xd3 #x4d #x39 #xc3)
+      (xb-jcc32 xb #x8f fail)
+      (setf (gethash top labels) (xb-pos xb))
+      ;; movzx r11d, byte [rdi+rax] ; cmp [rdi+rsi], r11b ; jne fail
+      (xb-bytes* xb #x44 #x0f #xb6 #x1c #x07 #x44 #x38 #x1c #x37)
+      (xb-jcc32 xb #x85 fail)
+      ;; inc rax ; inc rsi ; dec r10 ; jnz top
+      (xb-bytes* xb #x48 #xff #xc0 #x48 #xff #xc6 #x49 #xff #xca)
+      (xb-jcc32 xb #x85 top)
+      (setf (gethash done labels) (xb-pos xb))))
+
   (defun emit-charset-test (xb cs case-fold labels fail-label)
     "Test byte in EAX against ASCII-only RE-CHARSET CS; jump to FAIL-LABEL on miss."
     (let* ((raw-bits (logior (cs-lo cs) (ash (cs-hi cs) 64)))
@@ -445,6 +539,14 @@ Leave the match to the interpreter where the bits do not decide the byte."
                               (= op +re-skip-syntax+) (= op +re-skip-notsyntax+)
                               (= op +re-charset+) (= op +re-skip-charset+))
                           t)
+                         ((or (= op +re-wordbound+) (= op +re-notwordbound+)
+                              (= op +re-wordbeg+) (= op +re-wordend+))
+                          t)
+                         ((= op +re-duplicate+)
+                          ;; A later start may match where an earlier one
+                          ;; failed, as with choices.
+                          (setf has-bt t)
+                          (and (not case-fold) (<= 1 a +re-max-regnum+)))
                          (t nil))))
                  (unless ok
                    (return-from %jit-analyze-ops (values nil nil))))
@@ -522,7 +624,11 @@ can return -(p + 3) on failure past [cs]+ so callers jump straight to p + 1."
                                    for step = (1+ (the fixnum (svref *re-opcode-extras*
                                                                      (re-word-op (aref ops k)))))
                                    for opk = (re-word-op (aref ops k))
-                                   never (or (= opk +re-begline+) (= opk +re-begbuf+))
+                                   never (or (= opk +re-begline+) (= opk +re-begbuf+)
+                                          (= opk +re-wordbound+)
+                                          (= opk +re-notwordbound+)
+                                          (= opk +re-wordbeg+)
+                                          (= opk +re-wordend+))
                                    do (incf k (1- step))))
                     skip-pc)))))))))
 
@@ -551,7 +657,11 @@ Populates RE-JIT-SAP / RE-JIT-PF-SAP / RE-JIT-PF-SKIP on REGEXP."
              (ncounters (re-counter-count regexp))
              ;; The counters, or else the failures left.  With counters the
              ;; interpreter could do no better.
-             (counting (and has-bt (zerop ncounters)))
+             (backref (loop for pc = 0 then (+ pc 1 (svref *re-opcode-extras* op))
+                            while (< pc nops)
+                            for op = (re-word-op (aref ops pc))
+                              thereis (= op +re-duplicate+)))
+             (counting (and has-bt (zerop ncounters) (not backref)))
              (cnt-bytes (* 8 (if counting 1 ncounters)))
              (tagged-neg1 (ldb (byte 32 0) (ash -1 sb-vm:n-fixnum-tag-bits)))
              (pf (re-prefilter regexp))
@@ -606,6 +716,11 @@ Populates RE-JIT-SAP / RE-JIT-PF-SAP / RE-JIT-PF-SKIP on REGEXP."
                          pf-skip-len (length (the ub8-vector (pf-lit pf)))))
                  (cond
                    ((= op +re-no-op+))
+                   ((or (= op +re-wordbound+) (= op +re-notwordbound+)
+                        (= op +re-wordbeg+) (= op +re-wordend+))
+                    (emit-word-edge xb op utf8 labels fail))
+                   ((= op +re-duplicate+)
+                    (emit-backref xb a labels fail))
                    ((= op +re-succeed+)
                     (when has-bt
                       ;; mov rsp, rbx
