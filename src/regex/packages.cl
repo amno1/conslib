@@ -110,6 +110,9 @@
    #:line-dfa
    #:make-line-dfa
    #:dfa-search
+   #:suffix-check
+   #:make-suffix-check
+   #:suffix-may-match-p
    #:regexp-repeats-p
    #:plain-string-p
    #:re-can-be-null

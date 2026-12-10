@@ -88,6 +88,36 @@
                           pattern case-fold line said real))
                 (incf wrong)))))))))
 
+(defvar *checked* 0)
+(defvar *spared* 0)
+
+(defun check-suffix (pattern case-fold lines)
+  "Return how many of LINES match PATTERN but are ruled out by reading back
+from its last string, and count those it is for."
+  (let* ((regexp (handler-case (compile-regexp pattern :dialect :ere
+                                                       :case-fold case-fold)
+                   (invalid-regexp () nil)))
+         (check (and regexp (make-suffix-check regexp)))
+         (wrong 0))
+    (when check
+      (incf *checked*)
+      (dolist (line lines)
+        (let* ((text (sb-ext:string-to-octets line :external-format :utf-8))
+               (end (length text)))
+          (sb-sys:with-pinned-objects (text)
+            (let* ((sap (sb-sys:vector-sap text))
+                   (real (search-sap regexp sap 0 end 0 end end
+                                     (make-regexp-registers regexp)))
+                   (said (suffix-may-match-p check sap 0 end)))
+              (when (and said (not real))
+                (incf *spared*))
+              (when (and real (not said))
+                (when (zerop wrong)
+                  (format t "~s on ~s: ruled out a match~%" pattern line))
+                (incf wrong)))))))
+    wrong))
+
+
 (setf *random-state* (sb-ext:seed-random-state 1))
 (let ((wrong 0)
       (patterns 20000))
@@ -95,4 +125,14 @@
     (incf wrong (check (random-pattern 3) (zerop (random 5))
                        (loop repeat 40 collect (random-line)))))
   (format t "~d patterns, ~d wrong answers~%" patterns wrong)
+  ;; patterns that end with a string
+  (dotimes (i patterns)
+    (incf wrong (check-suffix
+                 (format nil "~a~a~a" (random-pattern 2)
+                         (pick #("a" "x" "ab" "é" " "))
+                         (pick #("" "" "$" "\\b" "\\>")))
+                 (zerop (random 5))
+                 (loop repeat 40 collect (random-line)))))
+  (format t "~d with a last string, ~d wrong, ~d lines let through for nothing~%"
+          *checked* wrong *spared*)
   (sb-ext:exit :code (if (zerop wrong) 0 1)))

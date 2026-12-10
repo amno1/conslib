@@ -46,4 +46,5 @@
                              (src "regex-jit")
                              (src "regex-vm")
                              (src "regex-nfa")
-                             (src "regex-dfa")))))
+                             (src "regex-dfa")
+                             (src "regex-suffix")))))

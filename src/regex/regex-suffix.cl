@@ -1,0 +1,162 @@
+;;; regex-suffix.cl
+;;; Copyright (C) 2026  Arthur Miller
+
+;;; This program is free software; you can redistribute it and/or modify
+;;; it under the terms of the GNU General Public License as published by
+;;; the Free Software Foundation, either version 3 of the License, or
+;;; (at your option) any later version.
+;;;
+;;; This program is distributed in the hope that it will be useful,
+;;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;; GNU General Public License for more details.
+;;;
+;;; You should have received a copy of the GNU General Public License
+;;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;;; Where every match ends with the same string, a line can be settled by
+;;; reading backwards from each place the string is found, instead of trying
+;;; every position of the line forwards.  The idea is the reverse suffix
+;;; search of Rust's regex-automata.
+
+;;; Code:
+
+(in-package #:cons-rg)
+
+(declaim (optimize (speed 3) (safety 1)))
+
+(defstruct (suffix-check (:conc-name sc-) (:copier nil)
+                         (:constructor %make-suffix-check))
+  "The string every match ends with, and the DFA that reads back from it."
+  (literal nil :type re-prefilter)
+  (dfa nil :type line-dfa)
+  ;; the lines of the sample, how many of them were ruled out, and how many
+  ;; lines are yet to be let through unread
+  (seen 0 :type fixnum)
+  (ruled-out 0 :type fixnum)
+  (idle 0 :type fixnum))
+
+(defconstant +suffix-sample+ 256
+  "The lines a check looks at to tell whether it rules out any.")
+
+(defconstant +suffix-rest+ 4096
+  "The lines a check lets through, once it ruled out none of a sample.")
+
+(defun %suffix-codes (ast)
+  "The characters every match of AST ends with, or nil."
+  (declare (type list ast))
+  (let ((items (reverse (ast-flat-items ast)))
+        (codes '()))
+    (loop while (and items (member (first (first items)) '(:assert :empty)))
+          do (pop items))
+    (loop while (and items (char-item-p (first items)))
+          do (push (second (pop items)) codes))
+    codes))
+
+(defun make-suffix-check (regexp)
+  "A check for REGEXP, or nil if its matches end with no one string.  It is for
+one thread."
+  (declare (type compiled-regexp regexp))
+  (let* ((case-fold (re-case-fold regexp))
+         (codes (%suffix-codes (re-ast regexp)))
+         (literal (and codes
+                       (literal-kind-prefilter
+                        (cons (make-literal codes case-fold (re-utf8 regexp))
+                              0)
+                        case-fold)))
+         (dfa (and literal
+                   (make-line-dfa regexp +dfa-table-size+ t))))
+    (when dfa
+      (%make-suffix-check :literal literal :dfa dfa))))
+
+(defun %byte-before-context (sap at end)
+  "The row of the state in which reading back from AT begins."
+  (declare (type sb-sys:system-area-pointer sap)
+           (type fixnum at end))
+  (if (= at end)
+      0
+      (case (%byte-context (sb-sys:sap-ref-8 sap at))
+        (:newline 0)
+        (:word 1)
+        (:other 2)
+        (t 3))))
+
+(defun %match-ending-p (dfa sap start at end)
+  "Read back from AT towards START, the start of the line that ends at END.
+Return how many bytes were read if no match ends at AT, else nil."
+  (declare (type line-dfa dfa)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum start at end))
+  (let ((entry (+ 2 (* (%byte-before-context sap at end) (dfa-width dfa))))
+        (classes (dfa-classes dfa))
+        (pos at))
+    (declare (type fixnum entry pos))
+    (loop while (> pos start)
+          do (let* ((byte (sb-sys:sap-ref-8 sap (1- pos)))
+                    (next (aref (dfa-table dfa)
+                                (+ entry -2 (aref classes byte)))))
+               (when (= next +dfa-unknown+)
+                 (setf next (or (%make-transition dfa entry byte)
+                                +dfa-match+)))
+               (when (= next +dfa-match+)
+                 (return-from %match-ending-p nil))
+               (decf pos)
+               (when (= next (%dead-entry dfa))
+                 (return-from %match-ending-p (- at pos)))
+               (setf entry next)))
+    ;; what is before the line is its edge
+    (unless (= (%next-entry dfa entry 10) +dfa-match+)
+      (- at start))))
+
+(defun suffix-may-match-p (check sap start end)
+  "Nil if the line SAP[START..END) cannot match.  CHECK is of the regexp.  A
+check that rules out nothing lets lines through unread for a while, as they
+would be read twice.  Ruling out even a few pays, if they are costly ones."
+  (declare (type suffix-check check)
+           (type fixnum start end))
+  (cond ((plusp (sc-idle check))
+         (decf (sc-idle check))
+         t)
+        (t (let ((passed (%read-back-p check sap start end)))
+             (unless passed
+               (incf (sc-ruled-out check)))
+             (when (= (incf (sc-seen check)) +suffix-sample+)
+               (when (zerop (sc-ruled-out check))
+                 (setf (sc-idle check) +suffix-rest+))
+               (setf (sc-seen check) 0
+                     (sc-ruled-out check) 0))
+             passed))))
+
+(defun %read-back-p (check sap start end)
+  "Nil if reading back shows that the line SAP[START..END) cannot match."
+  (declare (type suffix-check check)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum start end))
+  (let* ((pf (sc-literal check))
+         (literal (the ub8-vector (pf-lit pf)))
+         (size (length literal))
+         (to (- (1+ end) size))
+         (from start)
+         ;; reading back far from many places costs more than matching
+         (left (+ 64 (* 4 (the (unsigned-byte 48) (- end start))))))
+    (declare (type fixnum size to from left))
+    (loop
+      (let ((found (if (< from to)
+                       (simd-find-literal-sap-forward
+                        sap from to literal (pf-rare-a pf) (pf-rare-b pf)
+                        (pf-case-fold pf))
+                       -1)))
+        (declare (type fixnum found))
+        (when (< found 0)
+          (return nil))
+        (let ((read (%match-ending-p (sc-dfa check) sap start (+ found size)
+                                     end)))
+          (unless read
+            (return t))
+          (when (minusp (decf left (the fixnum read)))
+            (return t)))
+        (setf from (1+ found))))))
+
+;;; regex-suffix.cl ends here
