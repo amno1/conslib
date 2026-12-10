@@ -299,6 +299,12 @@
    #:%getpwnam
    #:%getgrgid
    #:%getgrnam
+   #:%tcgetattr
+   #:%tcsetattr
+   #:%cfgetispeed
+   #:%cfgetospeed
+   #:%cfsetispeed
+   #:%cfsetospeed
    #:%errno-location
    #:%aligned-alloc
    #:%pipe2

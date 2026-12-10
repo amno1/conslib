@@ -404,6 +404,34 @@
     sb-sys:system-area-pointer
   (name sb-alien:c-string))
 
+;; Terminal attributes
+(declaim (inline %tcgetattr %tcsetattr %cfgetispeed %cfgetospeed
+                 %cfsetispeed %cfsetospeed))
+(sb-alien:define-alien-routine ("tcgetattr" %tcgetattr) sb-alien:int
+  (fd sb-alien:int)
+  (termios sb-sys:system-area-pointer))
+
+(sb-alien:define-alien-routine ("tcsetattr" %tcsetattr) sb-alien:int
+  (fd sb-alien:int)
+  (action sb-alien:int)
+  (termios sb-sys:system-area-pointer))
+
+(sb-alien:define-alien-routine ("cfgetispeed" %cfgetispeed)
+    sb-alien:unsigned-int
+  (termios sb-sys:system-area-pointer))
+
+(sb-alien:define-alien-routine ("cfgetospeed" %cfgetospeed)
+    sb-alien:unsigned-int
+  (termios sb-sys:system-area-pointer))
+
+(sb-alien:define-alien-routine ("cfsetispeed" %cfsetispeed) sb-alien:int
+  (termios sb-sys:system-area-pointer)
+  (speed sb-alien:unsigned-int))
+
+(sb-alien:define-alien-routine ("cfsetospeed" %cfsetospeed) sb-alien:int
+  (termios sb-sys:system-area-pointer)
+  (speed sb-alien:unsigned-int))
+
 ;; System state
 (locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (sb-alien:define-alien-routine ("getloadavg" %getloadavg) sb-alien:int
