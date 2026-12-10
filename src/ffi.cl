@@ -35,7 +35,7 @@
       (domainname (array sb-alien:char 65))))
 
 (declaim (inline %read %write %open %close %dup2 %isatty %ttyname
-                 %stat %lstat %readlink %execvp %sysconf %uname
+                 %stat %lstat %fstat %readlink %execvp %execv %execve %sysconf %uname
                  %geteuid %getgroups %getgrouplist %getenv %free
                  %dlopen %dlsym
                  %sigemptyset %sigfillset %sigaddset %sigdelset
@@ -44,12 +44,14 @@
                  %clock-gettime %clock-getres %clock-settime %gmtime-r %mktime
                  %timegm %nl-langinfo %pread %copy-file-range %posix-fadvise
                  %setgroups %canonicalize-file-name %setlocale %localeconv
+                 %newlocale %freelocale %strtod-l %nl-langinfo-l
                  %tzset %fnmatch %localtime-r %strftime
                  %strtod
                  %tee %poll %errno-location %aligned-alloc
                  %sigrtmin %sigrtmax %sigwaitinfo %signal %raise
                  %timer-create %timer-settime %timer-delete %prctl2
-                 %setrlimit))
+                 %setrlimit
+                 %pipe2 %waitpid %getlogin-r %setpgid %nanosleep))
 
 (locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   ;; FD, I/O, and filesystem bindings
@@ -111,6 +113,10 @@
     (path sb-alien:c-string)
     (buf sb-sys:system-area-pointer))
 
+  (sb-alien:define-alien-routine ("fstat" %fstat) sb-alien:int
+    (fd sb-alien:int)
+    (buf sb-sys:system-area-pointer))
+
   (sb-alien:define-alien-routine ("readlink" %readlink) sb-alien:long
     (path sb-alien:c-string)
     (buf sb-sys:system-area-pointer)
@@ -124,6 +130,11 @@
   (sb-alien:define-alien-routine ("execv" %execv) sb-alien:int
     (path sb-alien:c-string)
     (argv sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("execve" %execve) sb-alien:int
+    (path sb-sys:system-area-pointer)
+    (argv sb-sys:system-area-pointer)
+    (envp sb-sys:system-area-pointer))
 
   (sb-alien:define-alien-routine ("sysconf" %sysconf) sb-alien:long
     (name sb-alien:int))
@@ -280,6 +291,10 @@
 
   (sb-alien:define-alien-routine ("getlogin" %getlogin) sb-alien:c-string)
 
+  (sb-alien:define-alien-routine ("getlogin_r" %getlogin-r) sb-alien:int
+    (name sb-sys:system-area-pointer)
+    (bufsize sb-alien:unsigned-long))
+
   (sb-alien:define-alien-routine ("getpriority" %getpriority) sb-alien:int
     (which sb-alien:int)
     (who sb-alien:unsigned-int))
@@ -382,8 +397,27 @@
     (nelem sb-alien:int))
 
   (sb-alien:define-alien-routine
-      ("getpwuid" %getpwuid) (sb-alien:* sb-alien:c-string)
+      ("getpwuid" %getpwuid) sb-sys:system-area-pointer
     (uid sb-alien:unsigned-int))
+
+  (sb-alien:define-alien-routine ("newlocale" %newlocale)
+      sb-sys:system-area-pointer
+    (category-mask sb-alien:int)
+    (locale sb-alien:c-string)
+    (base sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("freelocale" %freelocale) sb-alien:void
+    (loc sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("strtod_l" %strtod-l) sb-alien:double
+    (nptr sb-sys:system-area-pointer)
+    (endptr (* sb-sys:system-area-pointer))
+    (loc sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("nl_langinfo_l" %nl-langinfo-l)
+      sb-alien:c-string
+    (item sb-alien:int)
+    (loc sb-sys:system-area-pointer))
 
   (sb-alien:define-alien-routine ("__errno_location" %errno-location)
       (* sb-alien:int))
@@ -391,6 +425,51 @@
   (sb-alien:define-alien-routine ("aligned_alloc" %aligned-alloc)
       sb-sys:system-area-pointer
     (alignment sb-alien:unsigned-long)
-    (size sb-alien:unsigned-long)))
+    (size sb-alien:unsigned-long))
+
+  (sb-alien:define-alien-routine ("pipe2" %pipe2) sb-alien:int
+    (pipefd sb-sys:system-area-pointer)
+    (flags sb-alien:int))
+
+  (sb-alien:define-alien-routine ("waitpid" %waitpid) sb-alien:int
+    (pid sb-alien:int)
+    (status sb-sys:system-area-pointer)
+    (options sb-alien:int))
+
+  (sb-alien:define-alien-routine ("setpgid" %setpgid) sb-alien:int
+    (pid sb-alien:int)
+    (pgid sb-alien:int))
+
+  (sb-alien:define-alien-routine ("nanosleep" %nanosleep) sb-alien:int
+    (req sb-sys:system-area-pointer)
+    (rem sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-variable ("environ" %c-environ)
+      sb-sys:system-area-pointer))
+
+(defun %pidfd-open (pid flags)
+  "Open a pidfd for PID when glibc exposes pidfd_open(2), else return -1."
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((addr (sb-sys:find-foreign-symbol-address "pidfd_open")))
+    (if addr
+        (sb-alien:alien-funcall
+         (sb-alien:sap-alien
+          (sb-sys:int-sap addr)
+          (function sb-alien:int sb-alien:int sb-alien:unsigned-int))
+         pid flags)
+        -1)))
+
+(defun %pidfd-send-signal (pidfd sig info flags)
+  "Send SIG to PIDFD when glibc exposes pidfd_send_signal(2), else return -1."
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((addr (sb-sys:find-foreign-symbol-address "pidfd_send_signal")))
+    (if addr
+        (sb-alien:alien-funcall
+         (sb-alien:sap-alien
+          (sb-sys:int-sap addr)
+          (function sb-alien:int sb-alien:int sb-alien:int
+                    sb-sys:system-area-pointer sb-alien:unsigned-int))
+         pidfd sig info flags)
+        -1)))
 
 ;;; ffi.cl ends here

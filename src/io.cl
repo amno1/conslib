@@ -71,7 +71,7 @@
           do (let ((w (%write fd (sb-sys:sap+ sap done) (- n done))))
                (declare (type fixnum w))
                (cond ((> w 0) (incf done w))
-                     ((= w 0) (return-from full-write sb-posix:eio))
+                     ((= w 0) (return-from full-write sb-posix:enospc))
                      (t (let ((e (errno)))
                           (unless (= e sb-posix:eintr)
                             (return-from full-write e)))))))

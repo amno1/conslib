@@ -62,20 +62,26 @@
     (:translate consutils.common:ftzcnt)
     (:args (x :scs (unsigned-reg)))
     (:arg-types unsigned-num)
+    (:temporary (:sc unsigned-reg) tmp)
     (:results (r :scs (unsigned-reg)))
     (:result-types unsigned-num)
-    (:generator 2
-      (inst tzcnt r x)))
+    (:generator 4
+      (inst mov tmp 64)
+      (inst bsf r x)
+      (inst cmov :z r tmp)))
 
   (define-vop (consutils.common::ftzcnt-boxed)
     (:policy :fast-safe)
     (:translate consutils.common:ftzcnt)
     (:args (x :scs (unsigned-reg)))
     (:arg-types unsigned-num)
+    (:temporary (:sc unsigned-reg) tmp)
     (:results (r :scs (any-reg)))
     (:result-types fixnum)
-    (:generator 2
-      (inst tzcnt r x)
+    (:generator 5
+      (inst mov tmp 64)
+      (inst bsf r x)
+      (inst cmov :z r tmp)
       (inst shl r 1))))
 
 (in-package :consutils.common)

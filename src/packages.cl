@@ -43,6 +43,15 @@
    #:+s-iflnk+
    #:+s-ifsock+
    #:with-file-status
+   #:with-fd-status
+   #:file-status-dev
+   #:file-status-ino
+   #:file-status-mode
+   #:file-status-size
+   #:fd-status
+   #:path-status
+   #:fd-mode
+   #:mode-type-p
    #:st-dev
    #:st-ino
    #:st-mode
@@ -57,6 +66,8 @@
    #:%strcoll
    #:close-substitute-descriptor
    #:%getlogin
+   #:%getlogin-r
+   #:+erange+
    #:%getpriority
    #:%setpriority
    #:%sched-getaffinity
@@ -153,7 +164,6 @@
    #:match-quoting-style
    #:argmatch-message
    #:format-entry
-   #:default-quoting-style
    #:argmatch
    #:prefix-matches
    #:quote-string
@@ -227,6 +237,7 @@
    #:%ttyname
    #:%stat
    #:%lstat
+   #:%fstat
    #:%readlink
    #:%execvp
    #:%execv
@@ -249,6 +260,10 @@
    #:%sigaction
    #:%setlocale
    #:%localeconv
+   #:%newlocale
+   #:%freelocale
+   #:%strtod-l
+   #:%nl-langinfo-l
    #:%tzset
    #:%localtime-r
    #:%strftime
@@ -274,7 +289,35 @@
    #:%getloadavg
    #:%getpwuid
    #:%errno-location
-   #:%aligned-alloc))
+   #:%aligned-alloc
+   #:%pipe2
+   #:%waitpid
+   #:%setpgid
+   #:%nanosleep
+   #:%pidfd-open
+   #:%pidfd-send-signal
+   #:%c-environ
+   #:+spawn-ignore-sighup+
+   #:+spawn-set-priority+
+   #:+spawn-reset-signals+
+   #:+spawn-clear-umask+
+   #:+spawn-sh-fallback+
+   #:+spawn-open-devnull+
+   #:+spawn-open-nohup+
+   #:+spawn-nohup-dup-stdout+
+   #:+spawn-nohup-dup-stderr+
+   #:+spawn-setpgid+
+   #:+spawn-chdir+
+   #:+spawn-selinux-exec+
+   #:spawn-child-already-reaped
+   #:spawn-child-already-reaped-pid
+   #:resolve-command-candidates
+   #:read-environ-octets
+   #:envp-get
+   #:envp-set
+   #:envp-unset
+   #:spawn-process
+   #:wait-process))
 
 (defpackage #:consutils.duration
   (:use #:cl)
@@ -285,6 +328,9 @@
    #:clear-errno
    #:%setlocale
    #:%strtod
+   #:%newlocale
+   #:%freelocale
+   #:%strtod-l
    #:s64
    #:+long-max+
    #:+lc-numeric+)
@@ -487,6 +533,7 @@
    #:selinux-function
    #:selinux-enabled-p
    #:free-context
-   #:file-context))
+   #:file-context
+   #:fd-context))
 
 ;;; packages.cl ends here

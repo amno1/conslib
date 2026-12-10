@@ -39,6 +39,7 @@
 (defconstant +exit-canceled+ 125)
 (defconstant +exit-cannot-invoke+ 126)
 (defconstant +exit-enoent+ 127)
+(defconstant +erange+ sb-posix:erange)
 
 ;;; Locale categories of glibc.
 (defconstant +lc-ctype+ 0)
@@ -228,10 +229,11 @@ descriptor that was closed.  The program must see that one closed."
   ;; The stream is of any kind.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((tty sb-sys:*tty*))
-    (when (and (typep tty 'sb-sys:fd-stream)
-               (< (sb-sys:fd-stream-fd tty) 3))
-      (sb-ext:cancel-finalization tty)
-      (%close (sb-sys:fd-stream-fd tty)))))
+    (when (typep tty 'sb-sys:fd-stream)
+      (let ((fd (sb-sys:fd-stream-fd tty)))
+        (when (< -1 fd 3)
+          (sb-ext:cancel-finalization tty)
+          (%close fd))))))
 
 (defmacro define-main ((name &key (error-code 1) (interrupt-code 130)
                               (usage-exit-code 1) usage-prefix usage-help-name
@@ -353,20 +355,38 @@ system-octets expects it."
     (cond (err (diag-errno err "write error") 1)
           (t 0))))
 
+(defun %source->octets (src)
+  "Convert string or byte vector SRC to a simple (UNSIGNED-BYTE 8) vector
+using SYSTEM-OCTETS rules for strings."
+  (declare (type (or string (vector (unsigned-byte 8))) src))
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (cond ((typep src '(simple-array (unsigned-byte 8) (*))) src)
+        ((stringp src) (system-octets src))
+        (t
+         (make-array (length src)
+                     :element-type '(unsigned-byte 8)
+                     :initial-contents src))))
+
+(defun %finish-quoted-string (quoted src)
+  "Decode QUOTED back from raw bytes when SRC was a Lisp string and
+names are not read as raw Latin-1 bytes."
+  (declare (type simple-string quoted))
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (if (or (%byte-names-p) (not (stringp src)))
+      quoted
+      (let ((out-octets (string-bytes quoted)))
+        (system-string out-octets (length out-octets)))))
+
 (defun %quoted-for-message (name style &key colon)
   "Return NAME quoted in STYLE, in the form messages take names.  COLON is as
 for QUOTE-STRING."
-  (declare (type string name)
+  (declare (type (or string (vector (unsigned-byte 8))) name)
            (type keyword style))
   ;; The result is a boxed string.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((quoted (quote-string (system-octets name) style 0 nil
-                              :colon colon)))
-    ;; Names read as bytes need no second conversion.
-    (if (%byte-names-p)
-        quoted
-        (let ((octets (string-bytes quoted)))
-          (system-string octets (length octets))))))
+  (let* ((octets (%source->octets name))
+         (quoted (quote-string octets style 0 nil :colon colon)))
+    (%finish-quoted-string quoted name)))
 
 (defun default-quoting-style ()
   "The style used on a terminal when none was given: $QUOTING_STYLE if it
@@ -1276,8 +1296,25 @@ Retries EINTR and returns NIL on success or an errno."
              (type (or null stream) stream))
     (cond ((null stream) (%write-vector fd octets start end))
           ((subtypep (stream-element-type stream) 'character)
-           (loop for i of-type fixnum from start below end
-                 do (write-char (code-char (aref octets i)) stream))
+           (let* ((ef (when (typep stream 'file-stream)
+                        (stream-external-format stream)))
+                  (base-ef (if (consp ef) (first ef) ef)))
+             (cond
+               ((eq base-ef :latin-1)
+                (loop for i of-type fixnum from start below end
+                      do (write-char (code-char (aref octets i)) stream)))
+               ((and (stringp data) (zerop start) (= end (length octets)))
+                (write-string data stream))
+               (t
+                (handler-case
+                    (write-string
+                     (sb-ext:octets-to-string octets :start start :end end
+                                                     :external-format :utf-8)
+                     stream)
+                  (error ()
+                    (loop for i of-type fixnum from start below end
+                          do (write-char (code-char (aref octets i))
+                                         stream)))))))
            nil)
           (t (write-sequence octets stream :start start :end end)
              nil))))
@@ -1358,7 +1395,7 @@ Returns NIL or an errno."
       (return-from flush-output-buffer nil))
     ;; Emptied first, so that a failed write is not tried again.
     (setf (fill-pointer buf) 0)
-    (write-all fd buf 0 n)))
+    (write-all fd (%out-data buf) 0 n)))
 
 (defun write-string-fd (fd string)
   "Write raw byte-string STRING to FD; returns NIL or errno."
@@ -1449,7 +1486,8 @@ the byte END and quoted in STYLE if there is one; return the exit status."
                  (%read fd (sb-sys:sap+ (sb-sys:vector-sap buffer) fill)
                         (- (length buffer) fill)))))
         (cond ((plusp n) (incf fill n))
-              ((zerop n) (return (values (subseq buffer 0 fill) nil)))
+              ((zerop n) (return (values (sb-kernel:%shrink-vector buffer fill)
+                                         nil)))
               ((/= (errno) sb-posix:eintr)
                (return (values nil (errno)))))))))
 
@@ -1503,6 +1541,17 @@ NIL ERRNO)."
       (sb-posix:syscall-error (e)
         (values nil (sb-posix:syscall-errno e))))))
 
+(defun %dedupe-groups (raw)
+  "Drop duplicates equal to (FIRST RAW) or adjacent identical GIDs (mgetgroups
+rule)."
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (when raw
+    (let* ((first (first raw))
+           (result (list first)))
+      (dolist (next (rest raw) (nreverse result))
+        (unless (or (= next first) (= next (first result)))
+          (push next result))))))
+
 (defun user-groups (name gid)
   "Return (VALUES GIDS NIL) via getgrouplist(NAME, GID), or (VALUES :ERROR
 ERRNO)."
@@ -1510,25 +1559,20 @@ ERRNO)."
   (loop with size = 10
         for gids = (make-array (max size 1) :element-type '(unsigned-byte 32))
         do (sb-alien:with-alien ((n sb-alien:int size))
+             (clear-errno)
              (let ((r (sb-sys:with-pinned-objects (gids)
                         (%getgrouplist name gid (sb-sys:vector-sap gids)
-                                       (sb-alien:addr n)))))
+                                       (sb-alien:addr n))))
+                   (err (errno)))
                (cond ((>= r 0)
-                      (return (values (loop for i below n collect (aref gids i))
+                      (return (values (%dedupe-groups
+                                       (loop for i below n collect (aref gids i)))
                                       nil)))
-                     ((> size 1048576) (return (values :error nil)))
+                     ((and (<= n size) (not (zerop err)))
+                      (return (values :error err)))
+                     ((> size 1048576) (return (values :error err)))
                      ((<= n size) (setf size (* 2 size)))
                      (t (setf size n)))))))
-
-(defun %dedupe-groups (raw)
-  "Drop duplicates equal to (FIRST RAW) or adjacent identical GIDs (mgetgroups
-rule)."
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let* ((first (first raw))
-         (result (list first)))
-    (dolist (next (rest raw) (nreverse result))
-      (unless (or (= next first) (= next (first result)))
-        (push next result)))))
 
 (defun process-groups (egid)
   "Return (VALUES GIDS NIL) via mgetgroups(NULL, EGID), or (VALUES :ERROR
@@ -1734,19 +1778,18 @@ Returns (VALUES STYLE NIL) or (VALUES NIL :INVALID/:AMBIGUOUS)."
     (11 (write-string "\\v" out))
     (t  (format out "\\~3,'0o" b))))
 
-(declaim (ftype (function ((or string (simple-array (unsigned-byte 8) (*))))
+(declaim (ftype (function ((or string (vector (unsigned-byte 8))))
                           (values simple-string &optional))
                 quote-arg))
 (defun quote-arg (arg)
   "gnulib's quote() in the C locale: single quotes with C backslash escapes."
   ;; A string of any kind, or its bytes.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((octets (cond ((typep arg '(simple-array (unsigned-byte 8) (*))) arg)
-                      ((%byte-names-p) (string-bytes arg))
-                      (t (to-octets (the string arg))))))
+  (let* ((octets (%source->octets arg))
+         (quoted (with-output-to-string (out)
+                   (%c-like octets out :locale "'" "'" 0 (length octets)))))
     (declare (type (simple-array (unsigned-byte 8) (*)) octets))
-    (with-output-to-string (out)
-      (%c-like octets out :locale "'" "'" 0 (length octets)))))
+    (%finish-quoted-string quoted arg)))
 
 (defun %quote-at-p (octets i end quote)
   "True if the bytes of QUOTE start at OCTETS[I], before END."
@@ -2004,7 +2047,8 @@ When LOCALE is NIL, forces C-locale behavior (no UTF-8 multibyte passthrough)."
                            &key (:locale t) (:escape-space t) (:colon t))
                           (values simple-string &optional))
                 quote-string)
-         (ftype (function (string) (values simple-string &optional))
+         (ftype (function ((or string (vector (unsigned-byte 8))))
+                          (values simple-string &optional))
                 quoteaf-arg quotef-arg))
 (defun quote-string (octets style &optional (start 0) end
                      &key (locale t) (escape-space t) colon)
@@ -2071,21 +2115,20 @@ value stays empty, as printenv and env list the environment."
                            (if (< (1+ eq) len) (quoted (1+ eq) len) ""))
               (quoted 0 len))))))
 
+(defconstant +lc-time-mask+ 4)
+(defconstant +nl-locale-name-time+ #x2ffff)
+
 (defun hard-locale-time-p ()
   "Return true if LC_TIME is a locale other than C and POSIX, as gnulib's
 hard_locale says; C.UTF-8 is one."
-  ;; The locale name is a string of any length.
+  ;; The locale object and name are boxed.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((before (%setlocale +lc-all+ nil))
+  (let ((loc (%newlocale +lc-time-mask+ "" (sb-sys:int-sap 0)))
         (name nil))
-    (unwind-protect
-         (progn
-           ;; A name that is not a locale leaves C in force.
-           (%setlocale +lc-all+ "C")
-           (%setlocale +lc-all+ "")
-           (setf name (%setlocale +lc-time+ nil)))
-      (when before
-        (%setlocale +lc-all+ before)))
+    (unless (sb-sys:sap= loc (sb-sys:int-sap 0))
+      (unwind-protect
+           (setf name (%nl-langinfo-l +nl-locale-name-time+ loc))
+        (%freelocale loc)))
     (not (or (null name)
              (string= name "")
              (string= name "C")
@@ -2098,22 +2141,31 @@ with FORMAT, or SECONDS in decimal if there is no such calendar time."
            (type string format))
   ;; The result is a boxed string.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (sb-alien:with-alien ((time (array sb-alien:long 1))
-                        ;; struct tm is 56 bytes.
-                        (tm (array sb-alien:long 8))
-                        (buffer (array sb-alien:unsigned-char 256)))
-    (let ((time-sap (sb-alien:alien-sap time))
-          (tm-sap (sb-alien:alien-sap tm))
-          (buffer-sap (sb-alien:alien-sap buffer)))
-      (setf (sb-alien:deref time 0) seconds)
-      (%tzset)
-      (if (zerop (sb-sys:sap-int (%localtime-r time-sap tm-sap)))
-          (format nil "~d" seconds)
-          (progn
-            ;; Nothing written leaves the buffer as it was.
-            (setf (sb-alien:deref buffer 0) 0)
-            (%strftime buffer-sap 256 format tm-sap)
-            (sap-byte-string buffer-sap))))))
+  (let ((sentinel-fmt (concatenate 'string "x" format)))
+    (sb-alien:with-alien ((time (array sb-alien:long 1))
+                          ;; struct tm is 56 bytes.
+                          (tm (array sb-alien:long 8))
+                          (buffer (array sb-alien:unsigned-char 256)))
+      (let ((time-sap (sb-alien:alien-sap time))
+            (tm-sap (sb-alien:alien-sap tm))
+            (buffer-sap (sb-alien:alien-sap buffer)))
+        (setf (sb-alien:deref time 0) seconds)
+        (%tzset)
+        (when (zerop (sb-sys:sap-int (%localtime-r time-sap tm-sap)))
+          (return-from format-local-time (format nil "~d" seconds)))
+        (when (plusp (%strftime buffer-sap 256 sentinel-fmt tm-sap))
+          (return-from format-local-time
+            (sap-byte-string (sb-sys:sap+ buffer-sap 1))))
+        (loop for cap of-type fixnum = 512 then (* cap 2)
+              while (<= cap 65536)
+              do (let ((heap (sb-alien:make-alien sb-alien:unsigned-char cap)))
+                   (unwind-protect
+                        (let ((hsap (sb-alien:alien-sap heap)))
+                          (when (plusp (%strftime hsap cap sentinel-fmt tm-sap))
+                            (return-from format-local-time
+                              (sap-byte-string (sb-sys:sap+ hsap 1)))))
+                     (sb-alien:free-alien heap))))
+        ""))))
 
 (defun stop-finalizer-thread ()
   "Leave the calling thread as the only one, by stopping SBCL's finalizer."
@@ -2152,6 +2204,13 @@ sb-posix:fork does."
   (let ((n (%sysconf +sc-nprocessors-onln+)))
     (max 1 (min n 1048576))))
 
+(defun %octal-digit-value (c)
+  "Return 0..7 if C is an ASCII octal digit, else NIL."
+  (declare (type character c))
+  (let ((code (char-code c)))
+    (when (<= #.(char-code #\0) code #.(char-code #\7))
+      (- code #.(char-code #\0)))))
+
 (defun unescape-mount (field)
   "Return FIELD of /proc/mounts with its octal escapes, such as \\040 for a
 space, put back."
@@ -2162,13 +2221,19 @@ space, put back."
       field
       (coerce
        (with-output-to-string (out)
-         (loop with i = 0
-               while (< i (length field))
-               do (let ((code (and (char= (char field i) #\\)
-                                   (<= (+ i 4) (length field))
-                                   (parse-integer field :start (1+ i)
-                                                        :end (+ i 4) :radix 8
-                                                        :junk-allowed t))))
+         (loop with i of-type fixnum = 0
+               with len of-type fixnum = (length field)
+               while (< i len)
+               do (let ((code nil))
+                    (when (and (char= (char field i) #\\)
+                               (<= (+ i 4) len))
+                      (let ((d0 (%octal-digit-value (char field (+ i 1))))
+                            (d1 (%octal-digit-value (char field (+ i 2))))
+                            (d2 (%octal-digit-value (char field (+ i 3)))))
+                        (when (and d0 d1 d2)
+                          (let ((val (+ (ash d0 6) (ash d1 3) d2)))
+                            (when (<= val 255)
+                              (setf code val))))))
                     (cond (code (write-char (code-char code) out)
                                 (incf i 4))
                           (t (write-char (char field i) out)
@@ -2258,6 +2323,54 @@ or NIL, leaving the errno, if there is no status."
                           (%stat ,path ,status)
                           (%lstat ,path ,status)))
            ,@body)))))
+
+(defmacro with-fd-status ((status fd) &body body)
+  "Run BODY with STATUS pointing at the struct stat of the open file FD.
+
+Returns what BODY does, or NIL, leaving the errno, if there is no status."
+  (let ((buffer (gensym "BUFFER-")))
+    `(sb-alien:with-alien ((,buffer (array sb-alien:unsigned-char 256)))
+       (let ((,status (sb-alien:alien-sap ,buffer)))
+         (clear-errno)
+         (when (zerop (%fstat ,fd ,status))
+           ,@body)))))
+
+(defstruct (file-status (:copier nil)
+                        (:predicate nil))
+  "The fields of struct stat that programs keep after the call."
+  (dev 0 :type (unsigned-byte 64))
+  (ino 0 :type (unsigned-byte 64))
+  (mode 0 :type (unsigned-byte 32))
+  (size 0 :type (signed-byte 64)))
+
+(declaim (inline %read-file-status))
+(defun %read-file-status (status)
+  "Return a FILE-STATUS of the struct stat at STATUS."
+  (declare (type sb-sys:system-area-pointer status))
+  (make-file-status :dev (st-dev status)
+                    :ino (st-ino status)
+                    :mode (st-mode status)
+                    :size (st-size status)))
+
+(defun fd-status (fd)
+  "Return the FILE-STATUS of the open file FD, or NIL, leaving the errno."
+  (with-fd-status (status fd)
+    (%read-file-status status)))
+
+(defun path-status (path)
+  "Return the FILE-STATUS of the file PATH, or NIL, leaving the errno."
+  (with-file-status (status path)
+    (%read-file-status status)))
+
+(defun fd-mode (fd)
+  "Return the mode of the open file FD, or NIL, leaving the errno."
+  (with-fd-status (status fd)
+    (st-mode status)))
+
+(declaim (inline mode-type-p))
+(defun mode-type-p (mode type)
+  "True if MODE, which may be NIL, is of a file of TYPE, an +S-IF...+ value."
+  (and mode (= (logand mode +s-ifmt+) type)))
 
 (defun order-group-ids (rgid egid others)
   "Return RGID, EGID and those of OTHERS that are neither, as id and groups

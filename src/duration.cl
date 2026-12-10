@@ -28,6 +28,29 @@
 
 (defconstant +time-t-max+ +long-max+)
 (defconstant +time-t-min+ (- -1 +long-max+))
+(defconstant +lc-numeric-mask+ 2)
+
+(sb-ext:defglobal *c-numeric-locale* nil)
+(sb-ext:defglobal *c-locale-lock*
+    (sb-thread:make-mutex :name "consutils-duration-c-locale"))
+
+(defun %drop-c-locale ()
+  "Free cached C numeric locale before saving an image."
+  (let ((loc *c-numeric-locale*))
+    (when (and loc (not (sb-sys:sap= loc (sb-sys:int-sap 0))))
+      (%freelocale loc))
+    (setf *c-numeric-locale* nil)))
+
+(pushnew '%drop-c-locale sb-ext:*save-hooks*)
+
+(defun %c-numeric-locale ()
+  "Return a cached thread-safe LC_NUMERIC=\"C\" locale_t handle, or NIL."
+  (or *c-numeric-locale*
+      (sb-thread:with-mutex (*c-locale-lock*)
+        (or *c-numeric-locale*
+            (let ((loc (%newlocale +lc-numeric-mask+ "C" (sb-sys:int-sap 0))))
+              (unless (sb-sys:sap= loc (sb-sys:int-sap 0))
+                (setf *c-numeric-locale* loc)))))))
 
 ;; C's DBL_EPSILON.  DOUBLE-FLOAT-EPSILON is about half of it.
 (defconstant +dbl-epsilon+ (scale-float 1.0d0 -52))
@@ -86,15 +109,23 @@
 
 (declaim (inline %strtod-in-c-locale))
 (defun %strtod-in-c-locale (base)
-  "Like %STRTOD-AT, with a period as the decimal point."
+  "Like %STRTOD-AT, with a period as the decimal point (thread-safe via strtod_l)."
   (declare (type sb-sys:system-area-pointer base))
   ;; Only the out-of-line copy returns the value boxed.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((saved (%setlocale +lc-numeric+ nil)))
-    (%setlocale +lc-numeric+ "C")
-    (unwind-protect (%strtod-at base)
-      (when saved
-        (%setlocale +lc-numeric+ saved)))))
+  (let ((loc (%c-numeric-locale)))
+    (if loc
+        (sb-alien:with-alien ((end sb-sys:system-area-pointer))
+          (clear-errno)
+          (let* ((value (%strtod-l base (sb-alien:addr end) loc))
+                 (err (errno)))
+            (declare (type double-float value))
+            (values value (the fixnum (sb-sys:sap- end base)) err)))
+        (let ((saved (%setlocale +lc-numeric+ nil)))
+          (%setlocale +lc-numeric+ "C")
+          (unwind-protect (%strtod-at base)
+            (when saved
+              (%setlocale +lc-numeric+ saved)))))))
 
 (defun %c-bytes (string)
   "The low bytes of STRING followed by a NUL."
@@ -105,7 +136,15 @@
     (dotimes (i n octets)
       (setf (aref octets i) (ldb (byte 8 0) (char-code (char string i)))))))
 
-(declaim (inline %best-strtod))
+(declaim (inline %suffix-multiplier %best-strtod))
+(defun %suffix-multiplier (ch)
+  (case ch
+    (#\s 1)
+    (#\m 60)
+    (#\h 3600)
+    (#\d 86400)
+    (t nil)))
+
 (defun %best-strtod (base length)
   "Value, bytes used and errno of the number at BASE, of LENGTH bytes."
   (declare (type sb-sys:system-area-pointer base)
@@ -113,7 +152,9 @@
   ;; Only the out-of-line copy returns the value boxed.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (multiple-value-bind (value used err) (%strtod-at base)
-    (if (>= used length)
+    (if (or (>= used length)
+            (and (= (1+ used) length)
+                 (%suffix-multiplier (code-char (sb-sys:sap-ref-8 base used)))))
         (values value used err)
         (multiple-value-bind (c-value c-used c-err) (%strtod-in-c-locale base)
           (if (> c-used used)
@@ -129,15 +170,6 @@
       (sb-sys:with-pinned-objects (octets)
         (%with-traps-masked
           (%best-strtod (sb-sys:vector-sap octets) (length str)))))))
-
-(declaim (inline %suffix-multiplier))
-(defun %suffix-multiplier (ch)
-  (case ch
-    (#\s 1)
-    (#\m 60)
-    (#\h 3600)
-    (#\d 86400)
-    (t nil)))
 
 (defun %apply-suffix (seconds str index)
   "Return SECONDS in the unit written at INDEX of STR, or NIL if it is none."

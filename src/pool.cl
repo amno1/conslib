@@ -141,22 +141,35 @@ signals a condition it can keep, as the thread is then on its way out."
       (unless done
         (setf (worker-stop-p w) t)))))
 
+(defun %free-worker-scratch (w)
+  "Remove W from *WORKERS* under *POOL-LOCK* and free W's scratch buffer.
+Only called by W's own thread upon exiting %WORKER-LOOP."
+  (declare (type worker w))
+  (sb-thread:with-mutex (*pool-lock*)
+    (setf *workers* (delete w *workers*)))
+  (%free-scratch (worker-scratch w)))
+
 (defun %worker-loop (w)
   (declare (type worker w))
-  (loop
-    (sb-thread:wait-on-semaphore (worker-wake-sem w))
-    (when (worker-stop-p w)
-      (return))
-    (let ((fn (worker-task w))
-          (done (worker-done-sem w))
-          (sap (scratch-sap (worker-scratch w))))
-      (setf (worker-task w) nil
-            (worker-done-sem w) nil)
-      (unwind-protect
-           (when fn
-             (%run-task w fn sap))
-        (when done
-          (sb-thread:signal-semaphore done))))))
+  (unwind-protect
+       (loop
+         (when (worker-stop-p w)
+           (return))
+         (sb-thread:wait-on-semaphore (worker-wake-sem w))
+         (when (worker-stop-p w)
+           (return))
+         (let ((fn (worker-task w))
+               (done (worker-done-sem w))
+               (sap (scratch-sap (worker-scratch w))))
+           (setf (worker-task w) nil
+                 (worker-done-sem w) nil)
+           (unwind-protect
+                (when fn
+                  (%run-task w fn sap))
+             (when done
+               (sb-thread:signal-semaphore done)))))
+    (setf (worker-stop-p w) t)
+    (%free-worker-scratch w)))
 
 (defun %spawn-worker ()
   (let ((w (make-worker :busy-p t)))
@@ -217,24 +230,31 @@ The caller holds *POOL-LOCK*."
                (incf total)))
     (nreverse acquired)))
 
-(defun %return-workers (workers scratch)
-  "Give WORKERS and the caller's SCRATCH, if any, back to the pool.  Workers
-that have been retired are dropped from it."
+(defun %return-workers (workers scratch &optional still-running-p)
+  "Give WORKERS and the caller's SCRATCH, if any, back to the pool.
+If STILL-RUNNING-P is true or a worker already has STOP-P set, retire those
+workers from *WORKERS* (their own threads free their scratch buffers on exit)
+rather than marking them idle."
   (declare (type list workers))
-  (let ((retired nil))
-    (sb-thread:with-mutex (*pool-lock*)
-      (dolist (w workers)
-        (setf (worker-err w) nil
-              (worker-task w) nil
-              (worker-done-sem w) nil
-              (worker-busy-p w) nil)
-        (when (worker-stop-p w)
-          (setf *workers* (delete w *workers*))
-          (push w retired)))
-      (when scratch
-        (push scratch *caller-scratches*)))
-    (dolist (w retired)
-      (%free-scratch (worker-scratch w)))))
+  (sb-thread:with-mutex (*pool-lock*)
+    (dolist (w workers)
+      (cond
+        ((or still-running-p (worker-stop-p w))
+         (setf (worker-stop-p w) t
+               *workers* (delete w *workers*))
+         (unless still-running-p
+           (setf (worker-err w) nil
+                 (worker-task w) nil
+                 (worker-done-sem w) nil
+                 (worker-busy-p w) nil))
+         (sb-thread:signal-semaphore (worker-wake-sem w)))
+        (t
+         (setf (worker-err w) nil
+               (worker-task w) nil
+               (worker-done-sem w) nil
+               (worker-busy-p w) nil))))
+    (when scratch
+      (push scratch *caller-scratches*))))
 
 (defun checkout-workers
     (nremote &key (buffer-size 0) (pad-before 64) (pad-after 64)
@@ -305,13 +325,20 @@ Returns the first error signaled by any worker, or NIL."
   "Drain any still-in-flight dispatched tasks on LEASE and return its workers
 and scratch buffers to the shared pool."
   (declare (type lease lease))
-  (when (> (lease-dispatched lease) 0)
-    (ignore-errors (wait-lease lease)))
-  (%return-workers (coerce (subseq (lease-workers lease) 0 (lease-count lease))
-                           'list)
-                   (lease-caller-scratch lease))
-  (setf (lease-caller-scratch lease) nil
-        (lease-count lease) 0))
+  (let ((workers (loop for i of-type fixnum below (lease-count lease)
+                       collect (svref (lease-workers lease) i)))
+        (caller-sc (lease-caller-scratch lease))
+        (drained nil))
+    (setf (lease-caller-scratch lease) nil
+          (lease-count lease) 0)
+    (unwind-protect
+         (progn
+           (when (> (lease-dispatched lease) 0)
+             (handler-case (wait-lease lease)
+               (error ()
+                 (return-from release-workers nil))))
+           (setf drained (zerop (lease-dispatched lease))))
+      (%return-workers workers caller-sc (not drained)))))
 
 (defun run-parallel
     (nthreads fn &key (buffer-size 0) (pad-before 64) (pad-after 64))
@@ -338,7 +365,7 @@ BUF-SAP). Returns (VALUES ACTUAL-NTHREADS FIRST-WORKER-ERROR)."
                                   (funcall fn tid actual sap)))))
            (handler-case
                (funcall fn 0 actual (%lease-caller-sap lease))
-             (error (e)
+             (serious-condition (e)
                (setf caller-err e)))
            (let ((remote-err (wait-lease lease)))
              (values actual (or caller-err remote-err))))
@@ -372,8 +399,7 @@ SB-EXT:*SAVE-HOOKS*."
         (sb-thread:signal-semaphore (worker-wake-sem w))))
     (dolist (w to-join)
       (when (worker-thread w)
-        (ignore-errors (sb-thread:join-thread (worker-thread w) :default nil)))
-      (%free-scratch (worker-scratch w)))
+        (ignore-errors (sb-thread:join-thread (worker-thread w) :default nil))))
     (dolist (sc scratches)
       (%free-scratch sc))
     t))

@@ -52,4 +52,5 @@
                              (src "common")
                              (src "signals")
                              (src "time-format")
-                             (src "popcount")))))
+                             (src "popcount")
+                             (src "spawn")))))

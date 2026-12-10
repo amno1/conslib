@@ -28,13 +28,16 @@
 (defconstant +enotsup+ 95)
 
 (sb-ext:defglobal *library* nil)        ; NIL before the first attempt
+(sb-ext:defglobal *library-lock*
+    (sb-thread:make-mutex :name "consutils-selinux-lock"))
 
 (sb-ext:defglobal *functions*
     (make-hash-table :test #'equal :synchronized t))
 
 (defun %forget-addresses ()
   "Drop what was found, which a saved core must not keep."
-  (setf *library* nil)
+  (sb-thread:with-mutex (*library-lock*)
+    (setf *library* nil))
   (clrhash *functions*))
 
 (pushnew '%forget-addresses sb-ext:*save-hooks*)
@@ -43,11 +46,14 @@
   "Return the handle of libselinux, or NIL if there is none."
   ;; Handles are raw pointers.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (unless *library*
-    (let ((handle (%dlopen "libselinux.so.1" +rtld-lazy+)))
-      (setf *library*
-            (if (sb-sys:sap= handle (null-sap)) :none handle))))
-  (if (eq *library* :none) nil *library*))
+  (or (let ((lib *library*))
+        (and lib (if (eq lib :none) nil lib)))
+      (sb-thread:with-mutex (*library-lock*)
+        (unless *library*
+          (let ((handle (%dlopen "libselinux.so.1" +rtld-lazy+)))
+            (setf *library*
+                  (if (sb-sys:sap= handle (null-sap)) :none handle))))
+        (if (eq *library* :none) nil *library*))))
 
 (defun selinux-function (name)
   "Return the address of the libselinux function NAME, or NIL."
@@ -82,28 +88,40 @@
         fn (function sb-alien:void sb-sys:system-area-pointer))
        context))))
 
+(defmacro %with-selinux-context ((fn-name c-arg-type arg))
+  (let ((fn (gensym "FN"))
+        (ctx (gensym "CONTEXT"))
+        (res (gensym "RESULT"))
+        (err (gensym "ERR")))
+    `(let ((,fn (selinux-function ,fn-name)))
+       (if (null ,fn)
+           (values nil +enotsup+)
+           (sb-alien:with-alien ((,ctx sb-sys:system-area-pointer (null-sap)))
+             (clear-errno)
+             (let ((,res (sb-alien:alien-funcall
+                          (sb-alien:sap-alien
+                           ,fn (function sb-alien:int ,c-arg-type
+                                         (* sb-sys:system-area-pointer)))
+                          ,arg (sb-alien:addr ,ctx)))
+                   (,err (errno)))
+               (if (< ,res 0)
+                   (values nil (if (zerop ,err) +enotsup+ ,err))
+                   (unwind-protect (values (sap-byte-string ,ctx) 0)
+                     (free-context ,ctx)))))))))
+
 (defun file-context (filename follow-links-p)
   "Return the security context of FILENAME and 0, or NIL and the errno.
 
 FOLLOW-LINKS-P asks about what a symbolic link points to."
   ;; Raw C pointers and C buffers are boxed.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((fn (selinux-function
-             (if follow-links-p "getfilecon" "lgetfilecon"))))
-    (if (null fn)
-        (values nil +enotsup+)
-        (sb-alien:with-alien ((context sb-sys:system-area-pointer
-                                       (null-sap)))
-          (clear-errno)
-          (let ((result (sb-alien:alien-funcall
-                         (sb-alien:sap-alien
-                          fn (function sb-alien:int sb-alien:c-string
-                                       (* sb-sys:system-area-pointer)))
-                         filename (sb-alien:addr context)))
-                (err (errno)))
-            (if (< result 0)
-                (values nil (if (zerop err) +enotsup+ err))
-                (prog1 (values (sap-byte-string context) 0)
-                  (free-context context))))))))
+  (%with-selinux-context ((if follow-links-p "getfilecon" "lgetfilecon")
+                          sb-alien:c-string filename)))
+
+(defun fd-context (fd)
+  "Return the security context of open descriptor FD and 0, or NIL and errno."
+  ;; Raw C pointers and C buffers are boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (%with-selinux-context ("fgetfilecon" sb-alien:int fd)))
 
 ;;; selinux.cl ends here
