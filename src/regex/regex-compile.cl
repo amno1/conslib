@@ -662,9 +662,11 @@
         (write-insn (aref insns i) words (aref addresses i) addresses)))))
 
 (defun compile-regexp (pattern &key (dialect :bre) case-fold posix
-                                    (utf8 t) (line-delim 10) multiline)
+                                    (utf8 t) (line-delim 10) multiline
+                                    longest)
   "Compile PATTERN (string or UB8-VECTOR) into a COMPILED-REGEXP.
-DIALECT is :BRE (default) or :ERE. POSIX defaults to NIL (leftmost-first)."
+DIALECT is :BRE (default) or :ERE. POSIX turns the GNU syntax off and takes the
+longest match; LONGEST asks for the longest match alone."
   (let* ((case-fold (and case-fold t))
          (posix (and posix t))
          (utf8 (and utf8 t))
@@ -682,7 +684,7 @@ DIALECT is :BRE (default) or :ERE. POSIX defaults to NIL (leftmost-first)."
                        :pattern pat-str
                        :dialect dialect
                        :case-fold case-fold
-                       :posix posix
+                       :posix (or posix (and longest t))
                        :utf8 utf8
                        :line-delim line-delim
                        :multiline multiline

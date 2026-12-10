@@ -98,6 +98,8 @@
    #:literal-at-sap
    #:make-regexp-registers
    #:match-in-sap
+   #:word-code-p
+   #:sap-prev-codepoint
    #:match-in-ub8
    #:pf-kind
    #:pf-rare-a
