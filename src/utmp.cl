@@ -241,21 +241,19 @@ and the errno if it could not be read.
 ;;; What who and pinky show of a record
 
 (defun utmp-line-status (line)
-  "Return the status of the terminal that the ut_line LINE names, or NIL.
+  "Return (VALUES MODE ATIME) of the terminal that the ut_line LINE names, or
+NIL.
 
 A line with a space names the device after it."
   (declare (type string line))
-  ;; sb-posix returns boxed objects.
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let* ((space (position #\Space line))
          (name (if space (subseq line (1+ space)) line)))
     ;; An empty name would otherwise find /dev itself.
     (when (plusp (length name))
-      (handler-case
-          (sb-posix:stat (if (char= (char name 0) #\/)
-                             name
-                             (concatenate 'string "/dev/" name)))
-        (sb-posix:syscall-error () nil)))))
+      (with-file-status (status (if (char= (char name 0) #\/)
+                                    name
+                                    (concatenate 'string "/dev/" name)))
+        (values (st-mode status) (st-atime-sec status))))))
 
 ;; struct addrinfo on 64-bit Linux: ai_flags comes first, ai_canonname is at
 ;; 32, and the whole is 48 bytes.

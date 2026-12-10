@@ -354,6 +354,9 @@
 (defpackage #:consutils.utmp
   (:use #:cl)
   (:import-from #:consutils.common
+   #:with-file-status
+   #:st-mode
+   #:st-atime-sec
    #:%getaddrinfo
    #:%freeaddrinfo
    #:sap-byte-string
