@@ -31,7 +31,10 @@
 (declaim (optimize (speed 3) (safety 1)))
 
 (defconstant +dfa-table-size+ (ash 1 19)
-  "The entries of a transition table: 2 MiB.")
+  "The most entries a transition table grows to: 2 MiB.")
+
+(defconstant +dfa-first-size+ 4096
+  "The entries a transition table begins with.")
 
 (defconstant +dfa-unknown+ 0)
 (defconstant +dfa-match+ 1)
@@ -48,6 +51,7 @@ where the row begins, plus two."
   (width 1 :type (integer 1 256))
   (table (make-array 0 :element-type '(unsigned-byte 32))
    :type u32-vector)
+  (limit +dfa-table-size+ :type fixnum)
   ;; for each row: the context, then the automaton's states
   (rows (make-array 64 :adjustable t :fill-pointer 0) :type vector)
   (numbers (make-hash-table :test 'equal) :type hash-table)
@@ -86,7 +90,7 @@ where the row begins, plus two."
 
 (defun make-line-dfa (regexp &optional (size +dfa-table-size+))
   "A DFA for REGEXP, or nil if it would be too large.  SIZE is how many entries
-its transition table has.  It is for one thread."
+its transition table may grow to.  It is for one thread."
   (declare (type compiled-regexp regexp)
            (type fixnum size))
   (multiple-value-bind (nfa start)
@@ -98,8 +102,10 @@ its transition table has.  It is for one thread."
                    :start start
                    :classes classes
                    :width (%byte-classes nfa classes)
-                   :table (make-array size
-                                      :element-type '(unsigned-byte 32)))))
+                   :table (make-array (min size +dfa-first-size+)
+                                      :element-type '(unsigned-byte 32)
+                                      :initial-element +dfa-unknown+)
+                   :limit size)))
         (%clear-states dfa)
         dfa))))
 
@@ -201,22 +207,39 @@ The second value is true if the match state is reached."
                                        byte))
                          collect (aref (nfa-next nfa) state)))))))))
 
+(defun %full-p (dfa)
+  "True if the table of DFA may have no room for another state."
+  (declare (type line-dfa dfa))
+  (> (* (+ 2 (length (dfa-rows dfa))) (dfa-width dfa))
+     (length (dfa-table dfa))))
+
+(defun %grow-table (dfa)
+  "Make the table of DFA twice as large."
+  (declare (type line-dfa dfa))
+  (let ((table (dfa-table dfa)))
+    (setf (dfa-table dfa)
+          (replace (make-array (min (dfa-limit dfa) (* 2 (length table)))
+                               :element-type '(unsigned-byte 32)
+                               :initial-element +dfa-unknown+)
+                   table))))
+
 (defun %make-transition (dfa entry byte)
   "Fill in the transition of ENTRY on BYTE and return it, or nil if the table
 had to be cleared so often that the DFA is not worth it."
   (declare (type line-dfa dfa)
            (type fixnum entry)
            (type (unsigned-byte 8) byte))
+  (when (and (%full-p dfa) (< (length (dfa-table dfa)) (dfa-limit dfa)))
+    (%grow-table dfa))
+  (when (%full-p dfa)
+    ;; keep the state we are in
+    (let ((row (aref (dfa-rows dfa) (floor (- entry 2) (dfa-width dfa)))))
+      (when (and (> (incf (dfa-clears dfa)) 3)
+                 (< (dfa-scanned dfa) (* 10 (length (dfa-rows dfa)))))
+        (return-from %make-transition nil))
+      (%clear-states dfa)
+      (setf entry (%add-row dfa (car row) (cdr row)))))
   (let ((column (aref (dfa-classes dfa) byte)))
-    (when (> (* (+ 2 (length (dfa-rows dfa))) (dfa-width dfa))
-             (length (dfa-table dfa)))
-      ;; keep the state we are in
-      (let ((row (aref (dfa-rows dfa) (floor (- entry 2) (dfa-width dfa)))))
-        (when (and (> (incf (dfa-clears dfa)) 3)
-                   (< (dfa-scanned dfa) (* 10 (length (dfa-rows dfa)))))
-          (return-from %make-transition nil))
-        (%clear-states dfa)
-        (setf entry (%add-row dfa (car row) (cdr row)))))
     (setf (aref (dfa-table dfa) (+ entry -2 column))
           (%next-entry dfa entry byte))))
 
@@ -240,7 +263,9 @@ had to be cleared so often that the DFA is not worth it."
                  (let ((made (%make-transition dfa entry byte)))
                    (unless made
                      (return-from %run-dfa (values at nil)))
-                   (setf next made)))
+                   ;; the table may have been replaced
+                   (setf next made
+                         table (dfa-table dfa))))
                (when (= next +dfa-match+)
                  (return-from %run-dfa (values at +dfa-match+)))
                (setf entry next)
