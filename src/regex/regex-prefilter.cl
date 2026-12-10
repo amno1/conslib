@@ -141,9 +141,13 @@ ITEMS are the nodes that the pattern matches in sequence."
 ;;; Teddy multi-literal prefilter for :alt
 
 (defun unwrap-top-alt (ast)
-  "If AST (possibly wrapped in a capturing group) is an :alt node, return its branches."
-  (loop while (eq (first ast) :group)
-        do (setf ast (third ast)))
+  "The branches of AST if it is an :alt node, in groups or not, else nil."
+  (loop (case (first ast)
+          (:group (setf ast (third ast)))
+          (:seq (if (and (rest ast) (null (cddr ast)))
+                    (setf ast (second ast))
+                    (return)))
+          (t (return))))
   (when (eq (first ast) :alt)
     (rest ast)))
 
