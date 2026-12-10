@@ -296,6 +296,27 @@
               (xb-jcc32 xb #x83 fail-label)
               (setf (gethash ok-lbl labels) (xb-pos xb)))))))))
 
+  (defun ascii-decides-p (op cs utf8)
+    "True if the bits of CS decide any byte the opcode OP may find.
+
+Else the set may hold a character that a byte above 127 begins."
+    (if (or (= op +re-charset+) (= op +re-skip-charset+))
+        (and (%ascii-only-charset-p cs utf8)
+             (not (and utf8 (cs-negated cs))))
+        (not utf8)))
+
+  (defun emit-set-test (xb op cs utf8 case-fold labels fail-label)
+    "Test the byte at the position against CS, jumping to FAIL-LABEL on a miss.
+
+Leave the match to the interpreter where the bits do not decide the byte."
+    ;; movzx eax, byte [rdi+rsi]
+    (xb-bytes* xb #x0f #xb6 #x04 #x37)
+    (unless (ascii-decides-p op cs utf8)
+      ;; cmp eax, #x7f ; ja :overflow
+      (xb-bytes* xb #x83 #xf8 #x7f)
+      (xb-jcc32 xb #x87 :overflow))
+    (emit-charset-test xb cs case-fold labels fail-label))
+
   (defun emit-store-reg (xb slot)
     "Store SBCL-tagged fixnum RSI into registers[SLOT] at [r9 + 8*slot]."
     (xb-bytes* xb #x49 #x89 #xf2)
@@ -376,12 +397,9 @@
                             (or (not case-fold)
                                 (every (lambda (b) (and (< b 128) (not (<= 65 b 90)))) lit))))
                          ((or (= op +re-syntaxspec+) (= op +re-notsyntaxspec+)
-                              (= op +re-skip-syntax+) (= op +re-skip-notsyntax+))
-                          (not utf8))
-                         ((or (= op +re-charset+) (= op +re-skip-charset+))
-                          (let ((cs (the re-charset (svref consts a))))
-                            (and (%ascii-only-charset-p cs utf8)
-                                 (or (not utf8) (not (cs-negated cs))))))
+                              (= op +re-skip-syntax+) (= op +re-skip-notsyntax+)
+                              (= op +re-charset+) (= op +re-skip-charset+))
+                          t)
                          (t nil))))
                  (unless ok
                    (return-from %jit-analyze-ops (values nil nil))))
@@ -585,8 +603,7 @@ Populates RE-JIT-SAP / RE-JIT-PF-SAP / RE-JIT-PF-SKIP on REGEXP."
                                     ((= op +re-syntaxspec+) (%jit-syntax-cs a nil))
                                     (t (%jit-syntax-cs a t)))))
                       (emit-check-avail xb 1 fail)
-                      (xb-bytes* xb #x0f #xb6 #x04 #x37)
-                      (emit-charset-test xb cs case-fold labels fail)
+                      (emit-set-test xb op cs utf8 case-fold labels fail)
                       (xb-bytes* xb #x48 #xff #xc6)))
                    ((or (= op +re-skip-charset+) (= op +re-skip-syntax+) (= op +re-skip-notsyntax+))
                     (let ((cs (cond ((= op +re-skip-charset+) (svref consts a))
@@ -596,8 +613,7 @@ Populates RE-JIT-SAP / RE-JIT-PF-SAP / RE-JIT-PF-SKIP on REGEXP."
                           (done (gensym "SCD")))
                       (setf (gethash top labels) (xb-pos xb))
                       (emit-check-avail xb 1 done)
-                      (xb-bytes* xb #x0f #xb6 #x04 #x37)
-                      (emit-charset-test xb cs case-fold labels done)
+                      (emit-set-test xb op cs utf8 case-fold labels done)
                       (xb-bytes* xb #x48 #xff #xc6)
                       (xb-jmp32 xb top)
                       (setf (gethash done labels) (xb-pos xb))))
@@ -713,7 +729,10 @@ Populates RE-JIT-SAP / RE-JIT-PF-SAP / RE-JIT-PF-SKIP on REGEXP."
               (when skip-pc
                 (setf (gethash :fail-skip labels) (xb-pos xb))
                 ;; lea rax, [rdx + 3] ; neg rax ; ret
-                (xb-bytes* xb #x48 #x8d #x42 #x03 #x48 #xf7 #xd8 #xc3)))
+                (xb-bytes* xb #x48 #x8d #x42 #x03 #x48 #xf7 #xd8 #xc3))
+              ;; :overflow: mov rax, -2 ; ret
+              (setf (gethash :overflow labels) (xb-pos xb))
+              (xb-bytes* xb #x48 #xc7 #xc0 #xfe #xff #xff #xff #xc3))
             (let ((fail-done (gensym "FD"))
                   (fail-undo (gensym "FU"))
                   (fail-cnt  (gensym "FC")))
