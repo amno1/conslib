@@ -201,6 +201,14 @@
    #:lookup-pwnam
    #:lookup-grgid
    #:lookup-grnam
+   #:user-entry-name
+   #:user-entry-uid
+   #:user-entry-gid
+   #:user-entry-gecos
+   #:user-entry-dir
+   #:user-entry-shell
+   #:group-entry-name
+   #:group-entry-gid
    #:user-groups
    #:process-groups
    #:match-long-option
@@ -288,6 +296,9 @@
    #:%poll
    #:%getloadavg
    #:%getpwuid
+   #:%getpwnam
+   #:%getgrgid
+   #:%getgrnam
    #:%errno-location
    #:%aligned-alloc
    #:%pipe2

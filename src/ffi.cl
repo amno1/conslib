@@ -390,6 +390,20 @@
     (nfds sb-alien:unsigned-long)
     (timeout sb-alien:int)))
 
+;; User and group database
+(declaim (inline %getpwnam %getgrgid %getgrnam))
+(sb-alien:define-alien-routine ("getpwnam" %getpwnam)
+    sb-sys:system-area-pointer
+  (name sb-alien:c-string))
+
+(sb-alien:define-alien-routine ("getgrgid" %getgrgid)
+    sb-sys:system-area-pointer
+  (gid sb-alien:unsigned-int))
+
+(sb-alien:define-alien-routine ("getgrnam" %getgrnam)
+    sb-sys:system-area-pointer
+  (name sb-alien:c-string))
+
 ;; System state
 (locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (sb-alien:define-alien-routine ("getloadavg" %getloadavg) sb-alien:int

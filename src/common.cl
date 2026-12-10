@@ -1491,55 +1491,109 @@ the byte END and quoted in STYLE if there is one; return the exit status."
               ((/= (errno) sb-posix:eintr)
                (return (values nil (errno)))))))))
 
+;; The leading members of struct passwd and struct group.
+(sb-alien:define-alien-type nil
+  (sb-alien:struct c-passwd
+    (name sb-alien:c-string)
+    (passwd sb-alien:c-string)
+    (uid sb-alien:unsigned-int)
+    (gid sb-alien:unsigned-int)
+    (gecos sb-alien:c-string)
+    (dir sb-alien:c-string)
+    (shell sb-alien:c-string)))
+
+(sb-alien:define-alien-type nil
+  (sb-alien:struct c-group
+    (name sb-alien:c-string)
+    (passwd sb-alien:c-string)
+    (gid sb-alien:unsigned-int)))
+
+(defstruct (user-entry (:copier nil)
+                       (:predicate nil))
+  "An entry of the user database."
+  (name nil :type (or null string))
+  (uid 0 :type (unsigned-byte 32))
+  (gid 0 :type (unsigned-byte 32))
+  (gecos nil :type (or null string))
+  (dir nil :type (or null string))
+  (shell nil :type (or null string)))
+
+(defstruct (group-entry (:copier nil)
+                        (:predicate nil))
+  "An entry of the group database."
+  (name nil :type (or null string))
+  (gid 0 :type (unsigned-byte 32)))
+
+(defun %read-user-entry (sap)
+  "Return a USER-ENTRY of the struct passwd at SAP."
+  (declare (type sb-sys:system-area-pointer sap))
+  (let ((pw (sb-alien:sap-alien sap (* (sb-alien:struct c-passwd)))))
+    (make-user-entry :name (sb-alien:slot pw 'name)
+                     :uid (sb-alien:slot pw 'uid)
+                     :gid (sb-alien:slot pw 'gid)
+                     :gecos (sb-alien:slot pw 'gecos)
+                     :dir (sb-alien:slot pw 'dir)
+                     :shell (sb-alien:slot pw 'shell))))
+
+(defun %read-group-entry (sap)
+  "Return a GROUP-ENTRY of the struct group at SAP."
+  (declare (type sb-sys:system-area-pointer sap))
+  (let ((gr (sb-alien:sap-alien sap (* (sb-alien:struct c-group)))))
+    (make-group-entry :name (sb-alien:slot gr 'name)
+                      :gid (sb-alien:slot gr 'gid))))
+
+(defun %lookup-errno ()
+  "Return the errno of a failed database lookup, or NIL if none failed."
+  (let ((err (errno)))
+    (and (plusp err) (/= err sb-posix:enoent) err)))
+
 (defun lookup-pwuid (uid)
-  "Return (VALUES PASSWD NIL) for UID, (VALUES NIL NIL) if absent, or (VALUES
-NIL ERRNO)."
-  ;; sb-posix database wrappers box alien structs and errno integers.
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (handler-case (values (sb-posix:getpwuid uid) nil)
-    (sb-posix:syscall-error (e)
-      (values nil (sb-posix:syscall-errno e)))))
+  "Return (VALUES USER-ENTRY NIL) for UID, (VALUES NIL NIL) if absent, or
+(VALUES NIL ERRNO)."
+  (clear-errno)
+  (let ((sap (%getpwuid uid)))
+    (if (zerop (sb-sys:sap-int sap))
+        (values nil (%lookup-errno))
+        (values (%read-user-entry sap) nil))))
 
 (defun lookup-pwnam (name)
-  "Return (VALUES PASSWD NIL) for NAME, (VALUES NIL NIL) if absent, or (VALUES
-NIL ERRNO)."
-  ;; sb-posix database wrappers box alien structs and errno integers.
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  "Return (VALUES USER-ENTRY NIL) for NAME, (VALUES NIL NIL) if absent, or
+(VALUES NIL ERRNO)."
   (with-cstrings (name)
     (when (zerop (length name))
       (return-from lookup-pwnam (values nil nil)))
-    (handler-case (values (sb-posix:getpwnam name) nil)
-      (sb-posix:syscall-error (e)
-        (values nil (sb-posix:syscall-errno e))))))
+    (clear-errno)
+    (let ((sap (%getpwnam name)))
+      (if (zerop (sb-sys:sap-int sap))
+          (values nil (%lookup-errno))
+          (values (%read-user-entry sap) nil)))))
 
 (defun lookup-grgid (gid)
-  "Return (VALUES GROUP NIL) for GID, (VALUES NIL NIL) if absent, or (VALUES
-NIL ERRNO)."
-  ;; sb-posix database wrappers box alien structs and errno integers.
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (handler-case (values (sb-posix:getgrgid gid) nil)
-    (sb-posix:syscall-error (e)
-      (values nil (sb-posix:syscall-errno e)))))
+  "Return (VALUES GROUP-ENTRY NIL) for GID, (VALUES NIL NIL) if absent, or
+(VALUES NIL ERRNO)."
+  (clear-errno)
+  (let ((sap (%getgrgid gid)))
+    (if (zerop (sb-sys:sap-int sap))
+        (values nil (%lookup-errno))
+        (values (%read-group-entry sap) nil))))
 
 (defun group-name (gid)
   "Return (VALUES NAME ERRNO) for the group GID, NAME being NIL if there is
 none."
-  ;; sb-posix boxes alien structs and errno integers.
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (multiple-value-bind (group err) (lookup-grgid gid)
-    (values (and group (sb-posix:group-name group)) err)))
+    (values (and group (group-entry-name group)) err)))
 
 (defun lookup-grnam (name)
-  "Return (VALUES GROUP NIL) for NAME, (VALUES NIL NIL) if absent, or (VALUES
-NIL ERRNO)."
-  ;; sb-posix database wrappers box alien structs and errno integers.
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  "Return (VALUES GROUP-ENTRY NIL) for NAME, (VALUES NIL NIL) if absent, or
+(VALUES NIL ERRNO)."
   (with-cstrings (name)
     (when (zerop (length name))
       (return-from lookup-grnam (values nil nil)))
-    (handler-case (values (sb-posix:getgrnam name) nil)
-      (sb-posix:syscall-error (e)
-        (values nil (sb-posix:syscall-errno e))))))
+    (clear-errno)
+    (let ((sap (%getgrnam name)))
+      (if (zerop (sb-sys:sap-int sap))
+          (values nil (%lookup-errno))
+          (values (%read-group-entry sap) nil)))))
 
 (defun %dedupe-groups (raw)
   "Drop duplicates equal to (FIRST RAW) or adjacent identical GIDs (mgetgroups
