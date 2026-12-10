@@ -274,6 +274,8 @@ number of extra words of an opcode."
   (fastmap-hi 0 :type (unsigned-byte 64))
   (fastmap-non-ascii t :type boolean)
   (can-be-null t :type boolean)
+  ;; the bytes eaten by the repetition every match begins with, or nil
+  (lead-run nil :type (or null simple-bit-vector))
   (prefilter (make-re-prefilter) :type re-prefilter)
   (ast nil)
   (jit-sap nil :type (or null sb-sys:system-area-pointer))

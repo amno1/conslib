@@ -661,6 +661,66 @@
       (unless (eq (op-at insns i) :deleted)
         (write-insn (aref insns i) words (aref addresses i) addresses)))))
 
+;;; The leading repetition
+;;;
+;;; If every match begins with a repetition without bound of one character,
+;;; and the regexp fails at some position, then it also fails at the later
+;;; positions of the run of such characters there: whatever matches from one of
+;;; them matches from the first, the repetition eating the bytes in between.
+
+(defun %atom-byte-p (node byte case-fold utf8)
+  "True if the one-character NODE takes the ASCII BYTE."
+  (declare (type list node)
+           (type (unsigned-byte 8) byte))
+  (let ((code (fold-code byte case-fold utf8)))
+    (case (first node)
+      (:char (= code (fold-code (second node) case-fold utf8)))
+      (:any (/= byte 10))
+      (:set (eq (charset-member (second node) code utf8) :yes))
+      (:syntax (if (= (second node) +sword+)
+                   (word-code-p byte nil)
+                   (space-code-p byte nil))))))
+
+(defun %one-char-node (node)
+  "The one-character node that is all of NODE, or nil."
+  (declare (type list node))
+  (case (first node)
+    ((:char :any :set :syntax) node)
+    (:group (%one-char-node (third node)))
+    (:seq (and (null (cddr node)) (second node)
+               (%one-char-node (second node))))))
+
+(defun %leading-atom (node)
+  "The character that every match of NODE begins by repeating, or nil."
+  (declare (type list node))
+  (case (first node)
+    (:group (%leading-atom (third node)))
+    (:seq (let ((first (find :empty (rest node) :key #'first :test-not #'eq)))
+            (and first (%leading-atom first))))
+    (:repeat (destructuring-bind (body low high &rest more) (rest node)
+               (declare (ignore more)
+                        (type fixnum low high))
+               (cond ((and (< high 0) (%one-char-node body)))
+                     ((plusp low) (%leading-atom body)))))))
+
+(defun %has-backref-p (node)
+  (declare (type list node))
+  (case (first node)
+    (:backref t)
+    (:group (%has-backref-p (third node)))
+    ((:seq :alt) (some #'%has-backref-p (rest node)))
+    (:repeat (%has-backref-p (second node)))))
+
+(defun %lead-run (ast case-fold utf8)
+  "The set of the bytes of the leading repetition of AST, or nil."
+  (declare (type list ast))
+  (let ((atom (and (not (%has-backref-p ast)) (%leading-atom ast))))
+    (when atom
+      (let ((set (make-array 256 :element-type 'bit :initial-element 0)))
+        (dotimes (byte 128 set)
+          (when (%atom-byte-p atom byte case-fold utf8)
+            (setf (sbit set byte) 1)))))))
+
 (defun compile-regexp (pattern &key (dialect :bre) case-fold posix
                                     (utf8 t) (line-delim 10) multiline
                                     longest)
@@ -692,6 +752,7 @@ longest match; LONGEST asks for the longest match alone."
                        :consts (coerce consts 'simple-vector)
                        :group-count group-count
                        :counter-count counters
+                       :lead-run (%lead-run ast case-fold utf8)
                        :ast ast)))
           (analyze-regexp regexp)
           (compile-regexp-jit regexp)
