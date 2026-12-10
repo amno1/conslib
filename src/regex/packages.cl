@@ -107,6 +107,9 @@
    #:prefilter-candidate-sap
    #:rarest-two
    #:required-string-position
+   #:line-dfa
+   #:make-line-dfa
+   #:dfa-search
    #:plain-string-p
    #:re-can-be-null
    #:re-case-fold

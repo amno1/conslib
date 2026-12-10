@@ -44,4 +44,6 @@
                              (src "regex-disasm")
                              (src "regex-simd")
                              (src "regex-jit")
-                             (src "regex-vm")))))
+                             (src "regex-vm")
+                             (src "regex-nfa")
+                             (src "regex-dfa")))))
