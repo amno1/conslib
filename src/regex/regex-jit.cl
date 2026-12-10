@@ -632,6 +632,26 @@ can return -(p + 3) on failure past [cs]+ so callers jump straight to p + 1."
                                    do (incf k (1- step))))
                     skip-pc)))))))))
 
+  (defun %jit-needed-byte (ops consts pc case-fold)
+    "The byte the code at PC must take first, or nil if there may be another way."
+    (let ((nops (length ops)))
+      (loop while (< pc nops)
+            for word = (aref ops pc)
+            for op = (re-word-op word)
+            do (cond ((or (= op +re-no-op+) (= op +re-start-memory+)
+                          (= op +re-stop-memory+))
+                      (incf pc (1+ (the fixnum (svref *re-opcode-extras* op)))))
+                     ((= op +re-exactn+)
+                      (let ((lit (the ub8-vector
+                                      (svref consts (re-word-operand word)))))
+                        (return (and (plusp (length lit))
+                                     ;; a letter stands for two bytes
+                                     (not (and case-fold
+                                               (alpha-char-p
+                                                (code-char (aref lit 0)))))
+                                     (aref lit 0)))))
+                     (t (return nil))))))
+
   (defconstant +jit-most-failures+ 2000
     "The number of failures after which the code leaves a match to the
 interpreter, which does not try a choice twice.")
@@ -818,12 +838,23 @@ Populates RE-JIT-SAP / RE-JIT-PF-SAP / RE-JIT-PF-SKIP on REGEXP."
                    ((= op +re-jump+)
                     (xb-jmp32 xb (+ pc a)))
                    ((= op +re-on-failure-jump+)
-                    ;; cmp rsp, r14 ; jbe :overflow
-                    (xb-bytes* xb #x4c #x39 #xf4)
-                    (xb-jcc32 xb #x86 :overflow)
-                    ;; lea r10, [rip + target] ; push r10 ; push rsi ; push 0
-                    (xb-lea-r10-rip xb (+ pc a))
-                    (xb-bytes* xb #x41 #x52 #x56 #x6a #x00))
+                    ;; no choice is kept that would fail at once
+                    (let ((byte (%jit-needed-byte ops consts (+ pc a) case-fold))
+                          (no-choice (gensym "NOCHOICE")))
+                      (when byte
+                        ;; cmp rsi, rcx ; jge past
+                        (xb-bytes* xb #x48 #x39 #xce)
+                        (xb-jcc32 xb #x8d no-choice)
+                        ;; cmp byte [rdi + rsi], byte ; jne past
+                        (xb-bytes* xb #x80 #x3c #x37 byte)
+                        (xb-jcc32 xb #x85 no-choice))
+                      ;; cmp rsp, r14 ; jbe :overflow
+                      (xb-bytes* xb #x4c #x39 #xf4)
+                      (xb-jcc32 xb #x86 :overflow)
+                      ;; lea r10, [rip + target] ; push r10 ; push rsi ; push 0
+                      (xb-lea-r10-rip xb (+ pc a))
+                      (xb-bytes* xb #x41 #x52 #x56 #x6a #x00)
+                      (setf (gethash no-choice labels) (xb-pos xb))))
                    ((= op +re-counter-reset+)
                     (emit-save-counter-undo xb a labels)
                     ;; mov qword [rbx + 8*a], 0
