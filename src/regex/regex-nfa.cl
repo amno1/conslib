@@ -143,19 +143,22 @@ WANTED is nil, then NEXT."
 
 ;;; The tree
 
-(defun %unbounded-p (node)
-  "True if there is a repetition without bound in NODE."
+(defun %repeating-p (node)
+  "True if something in NODE may be repeated more than once."
   (declare (type list node))
   (case (first node)
-    (:group (%unbounded-p (third node)))
-    ((:seq :alt) (some #'%unbounded-p (rest node)))
-    (:repeat (or (< (the fixnum (fourth node)) 0)
-                 (%unbounded-p (second node))))))
+    (:group (%repeating-p (third node)))
+    ((:seq :alt) (some #'%repeating-p (rest node)))
+    (:repeat (let ((most (fourth node)))
+               (declare (type fixnum most))
+               (or (< most 0)
+                   (> most 1)
+                   (%repeating-p (second node)))))))
 
 (defun regexp-repeats-p (regexp)
-  "True if REGEXP repeats something without bound."
+  "True if REGEXP may repeat something more than once."
   (declare (type compiled-regexp regexp))
-  (and (%unbounded-p (re-ast regexp)) t))
+  (and (%repeating-p (re-ast regexp)) t))
 
 (defun %nfa-star (nfa body next)
   "States that take BODY any number of times, then NEXT."
