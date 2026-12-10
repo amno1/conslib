@@ -730,6 +730,18 @@ Returns the exclusive match end position, or -1."
                    (pf-rare-b required) (pf-case-fold required))
                   0))))))
 
+(defun plain-string-p (regexp)
+  "True if REGEXP matches one string and nothing else."
+  (declare (type compiled-regexp regexp))
+  (let ((ops (loop with ops = (re-ops regexp)
+                   with pc = 0
+                   while (< pc (length ops))
+                   for op = (re-word-op (aref ops pc))
+                   unless (= op +re-no-op+)
+                     collect op
+                   do (incf pc (1+ (svref *re-opcode-extras* op))))))
+    (equal ops (list +re-exactn+ +re-succeed+))))
+
 (defun required-string-position (regexp sap from stop)
   "Return where the string every match of REGEXP has next begins in
 SAP[FROM..STOP), STOP if nowhere, or NIL if REGEXP has no such string."
