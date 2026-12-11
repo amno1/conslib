@@ -63,6 +63,8 @@
   ;; where the full rows end
   (rows-end 0 :type set-index)
   (width 1 :type (integer 1 256))
+  ;; for a few dozen strings, which are found faster without the table
+  (fat nil :type (or null fat-teddy))
   ;; the tree of the strings, for matching at one place
   (start nil :type set-vector)
   (edges nil :type set-octets)
@@ -360,9 +362,10 @@ number 0 is for the others, and no string holds a newline."
             do (setf (aref classes upper) (aref classes (+ upper 32)))))
     (values classes count)))
 
-(defun %write-set (layout classes)
-  "The set that LAYOUT lays out."
+(defun %write-set (layout classes fat)
+  "The set that LAYOUT lays out, with the scanner FAT if there is one."
   (declare (type set-layout layout)
+           (type (or null fat-teddy) fat)
            (type (simple-array (unsigned-byte 8) (256)) classes))
   (let* ((links (layout-links layout))
          (table (%words (layout-size layout)))
@@ -371,7 +374,7 @@ number 0 is for the others, and no string holds a newline."
       (if (< state rows)
           (%write-row layout table state)
           (%write-list layout table state)))
-    (%make-set :classes classes :table table :width (layout-width layout)
+    (%make-set :classes classes :table table :fat fat :width (layout-width layout)
                ;; each row is a length and WIDTH transitions
                :rows-end (* rows (1+ (layout-width layout)))
                :start (links-start links) :edges (links-edges links)
@@ -389,7 +392,8 @@ number 0 is for the others, and no string holds a newline."
         (let ((layout (%lay-out (%link (%make-tree strings classes size))
                                 width)))
           (when layout
-            (%write-set layout classes)))))))
+            (%write-set layout classes
+                        (make-fat-teddy strings case-fold))))))))
 
 (defun make-string-set (strings &key case-fold (utf8 t))
   "A set of STRINGS, if there are too many for the prefilter and all can be in
@@ -493,13 +497,15 @@ where that is and the transition, or END and anything."
   (values at state))
 
 (defun string-set-search (set sap start end)
-  "Where the first string of SET to end in SAP[START..END) has its last byte,
-or END if there is none."
+  "Where a byte of an early string of SET in SAP[START..END) is: no string ends
+before it begins.  END if there is none."
   (declare (type string-set set)
            (type sb-sys:system-area-pointer sap)
            (type fixnum start end))
-  ;; nothing is dead before a match
-  (values (%advance set sap start end 0)))
+  (if (set-fat set)
+      (fat-teddy-find (set-fat set) sap start end)
+      ;; nothing is dead before a match
+      (values (%advance set sap start end 0))))
 
 (declaim (inline %length-at))
 (defun %length-at (set state)
@@ -512,29 +518,6 @@ or END if there is none."
          (if (< state (set-rows-end set))
              (ash (aref table (+ state (set-width set))) -8)
              (ash (aref table state) -9)))))
-
-(defun string-set-next (set sap from end)
-  "Where the leftmost string of SET in SAP[FROM..END) begins, and the longest
-there ends; nil if there is none."
-  (declare (type string-set set)
-           (type sb-sys:system-area-pointer sap)
-           (type fixnum from end))
-  (let ((at from)
-        (state 0)
-        (begins -1)
-        (ends -1))
-    (declare (type fixnum at begins ends)
-             (type set-entry state))
-    (loop
-      (multiple-value-setq (at state) (%advance set sap at end state))
-      (when (or (>= at end) (= state +set-dead+))
-        (return))
-      (setf state (logand state +set-dead+))
-      (setf ends (1+ at)
-            begins (- ends (%length-at set state)))
-      (incf at))
-    (unless (< begins 0)
-      (values begins ends))))
 
 (defun string-set-match (set sap at limit)
   "Where the longest string of SET that begins at AT and ends by LIMIT ends,
@@ -555,5 +538,47 @@ or -1."
              (when (= (sbit (set-ends set) state) 1)
                (setf found (1+ i))))
     found))
+
+(defun %scanned-next (set sap from end)
+  "As STRING-SET-NEXT, for a set with a scanner."
+  (declare (type string-set set)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum from end))
+  (let ((at (fat-teddy-find (set-fat set) sap from end)))
+    (declare (type fixnum at))
+    (when (< at end)
+      (values at (string-set-match set sap at end)))))
+
+(defun %walked-next (set sap from end)
+  "As STRING-SET-NEXT, going through the table."
+  (declare (type string-set set)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum from end))
+  (let ((at from)
+        (state 0)
+        (begins -1)
+        (ends -1))
+    (declare (type fixnum at begins ends)
+             (type set-entry state))
+    (loop
+      (multiple-value-setq (at state) (%advance set sap at end state))
+      (when (or (>= at end) (= state +set-dead+))
+        (return))
+      (setf state (logand state +set-dead+))
+      (setf ends (1+ at)
+            begins (- ends (%length-at set state)))
+      (incf at))
+    (unless (< begins 0)
+      (values begins ends))))
+
+(defun string-set-next (set sap from end)
+  "Where the leftmost string of SET in SAP[FROM..END) begins, and the longest
+there ends; nil if there is none."
+  (declare (type string-set set)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum from end))
+  (if (set-fat set)
+      (%scanned-next set sap from end)
+      (%walked-next set sap from end)))
 
 ;;; regex-set.cl ends here
