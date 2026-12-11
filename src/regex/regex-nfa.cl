@@ -167,6 +167,29 @@ WANTED is nil, then NEXT."
   (declare (type compiled-regexp regexp))
   (and (%repeating-p (re-ast regexp)) t))
 
+(defun %empty-at-p (node edge)
+  "True if NODE matches the empty string wherever EDGE holds, which is :bol or
+:eol."
+  (declare (type list node))
+  (case (first node)
+    (:seq (loop for part in (rest node)
+                always (%empty-at-p part edge)))
+    (:alt (loop for part in (rest node)
+                thereis (%empty-at-p part edge)))
+    (:group (%empty-at-p (third node) edge))
+    (:repeat (or (zerop (the fixnum (third node)))
+                 (%empty-at-p (second node) edge)))
+    (:assert (or (eq (second node) edge)
+                 (eq (second node) (if (eq edge :bol) :bos :eos))))
+    (:empty t)))
+
+(defun regexp-every-line-p (regexp)
+  "True if REGEXP matches in every line there is."
+  (declare (type compiled-regexp regexp))
+  (let ((ast (re-ast regexp)))
+    (or (%empty-at-p ast :bol)
+        (%empty-at-p ast :eol))))
+
 (defun %nfa-star (nfa body next)
   "States that take BODY any number of times, then NEXT."
   (let ((again (%nfa-state nfa :split nil -1 next)))
