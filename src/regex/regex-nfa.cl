@@ -190,6 +190,11 @@ WANTED is nil, then NEXT."
     (or (%empty-at-p ast :bol)
         (%empty-at-p ast :eol))))
 
+(defun regexp-empty-line-p (regexp)
+  "True if REGEXP is ^$, which matches the empty lines and no others."
+  (declare (type compiled-regexp regexp))
+  (equal (re-ast regexp) '(:seq (:assert :bol) (:assert :eol))))
+
 (defun %nfa-star (nfa body next)
   "States that take BODY any number of times, then NEXT."
   (let ((again (%nfa-state nfa :split nil -1 next)))

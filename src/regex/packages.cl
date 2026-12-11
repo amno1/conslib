@@ -119,6 +119,7 @@
    #:suffix-may-match-p
    #:regexp-repeats-p
    #:regexp-every-line-p
+   #:regexp-empty-line-p
    #:plain-string-p
    #:re-can-be-null
    #:re-case-fold
