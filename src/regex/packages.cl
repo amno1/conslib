@@ -48,6 +48,7 @@
   (:export
    #:%broadcast-8
    #:%call-regex-jit
+   #:%next-start
    #:%cr-match-mask
    #:%cr-scalar-match-p
    #:%load-8
@@ -99,6 +100,7 @@
    #:make-regexp-registers
    #:match-in-sap
    #:word-code-p
+   #:space-code-p
    #:sap-prev-codepoint
    #:match-in-ub8
    #:pf-kind
