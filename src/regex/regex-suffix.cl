@@ -113,8 +113,11 @@ Return how many bytes were read if no match ends at AT, else nil."
                  (return-from %match-ending-p (- at pos)))
                (setf entry next)))
     ;; what is before the line is its edge
-    (unless (= (%next-entry dfa entry 10) +dfa-match+)
-      (- at start))))
+    (let ((next (aref (dfa-table dfa) (+ entry -2 (aref classes 10)))))
+      (when (= next +dfa-unknown+)
+        (setf next (or (%make-transition dfa entry 10) +dfa-match+)))
+      (unless (= next +dfa-match+)
+        (- at start)))))
 
 (defun suffix-may-match-p (check sap start end)
   "Nil if the line SAP[START..END) cannot match.  CHECK is of the regexp.  A
