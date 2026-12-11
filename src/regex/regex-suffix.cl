@@ -32,6 +32,8 @@
   "The string every match ends with, and the DFA that reads back from it."
   (literal nil :type re-prefilter)
   (dfa nil :type line-dfa)
+  ;; the bytes a match takes at least
+  (shortest 0 :type fixnum)
   ;; the lines of the sample, how many of them were ruled out, and how many
   ;; lines are yet to be let through unread
   (seen 0 :type fixnum)
@@ -55,6 +57,21 @@
           do (push (second (pop items)) codes))
     codes))
 
+(defun %shortest (node)
+  "The fewest bytes that a match of NODE takes."
+  (declare (type list node))
+  (case (first node)
+    (:seq (loop for part in (rest node)
+                sum (%shortest part) fixnum))
+    (:alt (loop for part in (rest node)
+                minimize (%shortest part) fixnum))
+    (:group (%shortest (third node)))
+    (:repeat (the fixnum (* (the (unsigned-byte 31) (third node))
+                            (the (unsigned-byte 31)
+                                 (%shortest (second node))))))
+    ((:char :any :set :syntax :not-syntax) 1)
+    (t 0)))
+
 (defun make-suffix-check (regexp)
   "A check for REGEXP, or nil if its matches end with no one string.  It is for
 one thread."
@@ -69,13 +86,16 @@ one thread."
          (dfa (and literal
                    (make-line-dfa regexp +dfa-table-size+ t))))
     (when dfa
-      (%make-suffix-check :literal literal :dfa dfa))))
+      (%make-suffix-check :literal literal
+                          :dfa dfa
+                          :shortest (%shortest (re-ast regexp))))))
 
 (defun fork-suffix-check (check)
   "A check like CHECK for another thread, with the states it has made."
   (declare (type suffix-check check))
   (%make-suffix-check :literal (sc-literal check)
-                      :dfa (fork-line-dfa (sc-dfa check))))
+                      :dfa (fork-line-dfa (sc-dfa check))
+                      :shortest (sc-shortest check)))
 
 (defun %byte-before-context (sap at end)
   "The row of the state in which reading back from AT begins."
@@ -125,7 +145,9 @@ check that rules out nothing lets lines through unread for a while, as they
 would be read twice.  Ruling out even a few pays, if they are costly ones."
   (declare (type suffix-check check)
            (type fixnum start end))
-  (cond ((plusp (sc-idle check))
+  (cond ((< (- end start) (sc-shortest check))
+         nil)
+        ((plusp (sc-idle check))
          (decf (sc-idle check))
          t)
         (t (let ((passed (%read-back-p check sap start end)))
