@@ -178,10 +178,12 @@ WANTED is nil, then NEXT."
   (declare (type fixnum low high))
   (if (< high 0)
       (setf next (%nfa-star nfa body next))
-      (let ((end next))
-        (loop repeat (- high low)
-              do (setf next (%nfa-state nfa :split nil
-                                        (%nfa-node nfa body next) end)))))
+      ;; A copy is left out by itself, not with all that follow, so what the
+      ;; automaton may do from an earlier start it may from a later one too,
+      ;; and the DFA need not tell them apart.
+      (loop repeat (- high low)
+            do (setf next (%nfa-state nfa :split nil
+                                      (%nfa-node nfa body next) next))))
   (loop repeat low
         do (setf next (%nfa-node nfa body next)))
   next)
