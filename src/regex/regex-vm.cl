@@ -253,7 +253,7 @@ be told apart by instruction and position."
                       do (when (= (aref stack (+ frame 2)) address)
                            (return t))
                          (setf frame (aref stack frame)))))
-            (tried-p ()
+            (triedp ()
               ;; was the choice of this instruction at this position taken
               (let ((key (+ (* (- pos start) (length ops)) pc))
                     (bits memo))
@@ -618,21 +618,21 @@ be told apart by instruction and position."
               (wordend (require-that (word-end-p)))
               (jump (incf pc operand))
               (on-failure-jump
-               (when (and memo (tried-p))
+               (when (and memo (triedp))
                  (go fail))
                (push-choice pc pos)
                (incf pc))
               (on-failure-jump-loop
                (cond ((loop-found-p pc)
                       (incf pc operand))
-                     ((and memo (tried-p))
+                     ((and memo (triedp))
                       (go fail))
                      (t
                       (push-choice pc pos)
                       (incf pc))))
               (on-failure-jump-nastyloop
                (unless (loop-found-p (1- pc))
-                 (when (and memo (tried-p))
+                 (when (and memo (triedp))
                    (go fail))
                  (push-choice pc pos))
                (incf pc))

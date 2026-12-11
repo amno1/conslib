@@ -57,7 +57,7 @@
 (defconstant +dbl-true-min+ least-positive-double-float)
 
 (declaim (ftype (function (double-float) (values boolean &optional))
-                %nan-p %signbit-p)
+                %nanp %signbitp)
          (ftype (function (double-float errno) (values double-float &optional))
                 dtimespec-bound)
          (ftype (function (string) (values double-float fixnum errno &optional))
@@ -77,18 +77,18 @@
        (:overflow :underflow :invalid :divide-by-zero :inexact)
      ,@body))
 
-(declaim (inline %nan-p %signbit-p))
-(defun %nan-p (x)
+(declaim (inline %nanp %signbitp))
+(defun %nanp (x)
   (/= x x))
 
-(defun %signbit-p (x)
+(defun %signbitp (x)
   (minusp (sb-kernel:double-float-bits x)))
 
 (defun dtimespec-bound (c err)
   "C nudged upward, as gnulib dtimespec_bound; ERR is the errno strtod left."
   (%with-traps-masked
     (if (and (= err sb-posix:erange) (= c 0.0d0))
-        (if (%signbit-p c)
+        (if (%signbitp c)
             (- +dbl-true-min+)
             +dbl-true-min+)
         (let ((phi (* (/ +dbl-epsilon+ 2.0d0) (+ 1.0d0 +dbl-epsilon+))))
@@ -215,7 +215,7 @@
         (when (plusp end)
           (let ((seconds (dtimespec-bound value err)))
             (declare (type double-float seconds))
-            (unless (or (%nan-p seconds) (not (<= 0.0d0 seconds)))
+            (unless (or (%nanp seconds) (not (<= 0.0d0 seconds)))
               (%apply-suffix seconds arg end))))))))
 
 ;;; duration.cl ends here

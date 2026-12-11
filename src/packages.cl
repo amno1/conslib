@@ -533,7 +533,7 @@
      #:+tiocgwinsz+
      #:+tiocswinsz+
      #:%ioctl-ptr
-     #:isatty-p
+     #:isattyp
      #:get-window-size
      #:change-window-size
      #:%xstrtol-columns

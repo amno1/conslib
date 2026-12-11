@@ -81,7 +81,7 @@
                  (setf start (1+ (or (position 10 text :start at) end))))))
     (nreverse found)))
 
-(defun certain-p (dfa bytes)
+(defun certainp (dfa bytes)
   (sb-sys:with-pinned-objects (bytes)
     (dfa-certain-p dfa (sb-sys:vector-sap bytes) 0 (length bytes))))
 
@@ -106,9 +106,9 @@ table has SIZE entries."
             do (let ((real (engine-matches-p regexp (octets line)))
                      (said (and (member number found) t)))
                  (when (or (and real (not said))
-                           (and said (not real) (certain-p dfa (octets line)))
+                           (and said (not real) (certainp dfa (octets line)))
                            ;; it should be, but for these two
-                           (not (or (certain-p dfa (octets line))
+                           (not (or (certainp dfa (octets line))
                                     (search "\\1" pattern)
                                     (notevery (lambda (c) (< (char-code c) 128))
                                               line))))

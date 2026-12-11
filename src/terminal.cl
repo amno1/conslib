@@ -17,7 +17,7 @@
 ;;; Commentary:
 
 ;;; Small portable terminal surface shared across consutils programs:
-;;; isatty-p, TIOCGWINSZ/TIOCSWINSZ ioctl window queries, and screen-columns.
+;;; isattyp, TIOCGWINSZ/TIOCSWINSZ ioctl window queries, and screen-columns.
 
 ;;; Code:
 
@@ -42,7 +42,7 @@
   (argp sb-sys:system-area-pointer))
 
 (declaim (ftype (function ((signed-byte 32)) (values boolean &optional))
-                isatty-p)
+                isattyp)
          (ftype (function ((signed-byte 32))
                          (values (or null (unsigned-byte 16))
                                       (or null (unsigned-byte 16))
@@ -52,7 +52,7 @@
          (ftype (function () (values (unsigned-byte 32) &optional))
                 screen-columns))
 
-(defun isatty-p (fd)
+(defun isattyp (fd)
   "Return T if file descriptor FD refers to a terminal."
   (declare (type (signed-byte 32) fd))
   (= (%isatty fd) 1))
