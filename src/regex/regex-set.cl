@@ -83,7 +83,9 @@
   ;; the tree of the strings, for matching at one place
   (start nil :type set-vector)
   (edges nil :type set-octets)
-  (ends nil :type simple-bit-vector))
+  (ends nil :type simple-bit-vector)
+  ;; by class, the root's child or 0
+  (root nil :type set-vector))
 
 (defun %words (size)
   "SIZE zeros of 32 bits."
@@ -110,6 +112,21 @@ none, one is a newline, or CASE-FOLD is set and one is not ASCII."
              (or (not case-fold)
                  (every (lambda (code) (< (the fixnum code) 128)) codes)))
     (make-literal codes case-fold utf8)))
+
+(defun %string-octets (string case-fold utf8)
+  "As %SET-LITERAL for the characters of STRING."
+  (declare (type string string))
+  (let* ((simple (coerce string 'simple-string))
+         (bytes (make-array (length simple) :element-type '(unsigned-byte 8))))
+    (dotimes (i (length simple) (and (plusp (length bytes)) bytes))
+      (let ((code (char-code (char simple i))))
+        ;; all but ASCII is made the long way
+        (when (>= code 128)
+          (return (%set-literal (map 'list #'char-code string) case-fold utf8)))
+        (when (= code 10)
+          (return nil))
+        (setf (aref bytes i)
+              (if (and case-fold (<= 65 code 90)) (+ code 32) code))))))
 
 (defun %whole-literal (branch case-fold utf8)
   "The bytes of BRANCH if it is one string and nothing else, or nil."
@@ -149,13 +166,19 @@ none, one is a newline, or CASE-FOLD is set and one is not ASCII."
   (declare (type (simple-array (unsigned-byte 8) (256)) classes)
            (type set-index size))
   (let ((tree (make-set-tree :child (%words size) :sibling (%words size)
-                             :class (%octets size) :ends (%flags size))))
+                             :class (%octets size) :ends (%flags size)))
+        ;; the root has many children, too many to look through for each
+        (root (%words 256)))
     (dolist (string strings tree)
       (declare (type ub8-vector string))
-      (let ((state 0))
-        (declare (type set-index state))
-        (loop for byte across string
-              do (setf state (%tree-child tree state (aref classes byte))))
+      (let* ((class (aref classes (aref string 0)))
+             (state (aref root class)))
+        (when (zerop state)
+          (setf state (%tree-child tree 0 class)
+                (aref root class) state))
+        (loop for i of-type set-index from 1 below (length string)
+              do (setf state (%tree-child tree state
+                                          (aref classes (aref string i)))))
         (setf (sbit (tree-ends tree) state) 1)))))
 
 (defun %number-states (tree)
@@ -189,6 +212,7 @@ numbered anew so that the children of each state follow one another."
   (edges nil :type set-octets)
   (ends nil :type simple-bit-vector)
   (count 1 :type set-index)
+  (root nil :type set-vector)
   ;; by state: the one to try next, or COUNT for none, and the length of the
   ;; match that ends there, or 0
   (fail nil :type set-vector)
@@ -207,6 +231,15 @@ numbered anew so that the children of each state follow one another."
           return at
         finally (return 0)))
 
+(defun %root-table (start edges)
+  "By class, the child of the root in the tree of START and EDGES, or 0."
+  (declare (type set-vector start)
+           (type set-octets edges))
+  (let ((root (%words 256)))
+    (loop for child of-type set-index from (aref start 0) below (aref start 1)
+          do (setf (aref root (aref edges child)) child))
+    root))
+
 (defun %next-state (links state class)
   "The state after STATE, which may be none, on CLASS."
   (declare (type set-links links)
@@ -215,9 +248,11 @@ numbered anew so that the children of each state follow one another."
   (loop
     (when (= state (links-count links))
       (return state))
+    (when (zerop state)
+      (return (aref (links-root links) class)))
     (let ((child (%child-of (links-start links) (links-edges links)
                             state class)))
-      (when (or (plusp child) (zerop state))
+      (when (plusp child)
         (return child)))
     (setf state (aref (links-fail links) state))))
 
@@ -248,6 +283,7 @@ numbered anew so that the children of each state follow one another."
   (multiple-value-bind (start edges ends) (%number-states tree)
     (let* ((count (tree-count tree))
            (links (make-set-links :start start :edges edges :ends ends
+                                  :root (%root-table start edges)
                                   :count count :fail (%words count)
                                   :lengths (%words count)))
            (depth 1)
@@ -416,7 +452,6 @@ number 0 is for the others, and no string holds a newline."
           (%write-row layout table state)
           (%write-list layout table state)))
     (%make-set :classes classes :table table
-               :fat (make-fat-teddy strings case-fold)
                :first (%first-bytes strings case-fold)
                :longest (%longest strings)
                ;; with more lists the lanes keep stopping for one another
@@ -424,8 +459,18 @@ number 0 is for the others, and no string holds a newline."
                :width (layout-width layout)
                ;; each row is a length and WIDTH transitions
                :rows-end (* rows (1+ (layout-width layout)))
+               :root (links-root links)
                :start (links-start links) :edges (links-edges links)
                :ends (links-ends links))))
+
+(defun %scanned-set (tree classes fat)
+  "The set that is scanned for with FAT, which needs TREE but no table."
+  (declare (type set-tree tree)
+           (type (simple-array (unsigned-byte 8) (256)) classes))
+  (multiple-value-bind (start edges ends) (%number-states tree)
+    (%make-set :classes classes :table (%words 0) :fat fat
+               :root (%root-table start edges)
+               :start start :edges edges :ends ends)))
 
 (defun %build-set (strings case-fold)
   "The set of STRINGS, or nil if they are too long together."
@@ -436,18 +481,20 @@ number 0 is for the others, and no string holds a newline."
                       (+ size (length (the ub8-vector string))))))
     (when (< size +set-max-states+)
       (multiple-value-bind (classes width) (%set-classes strings case-fold)
-        (let ((layout (%lay-out (%link (%make-tree strings classes size))
-                                width)))
-          (when layout
-            (%write-set layout classes strings case-fold)))))))
+        (let ((tree (%make-tree strings classes size))
+              (fat (make-fat-teddy strings case-fold)))
+          (if fat
+              (%scanned-set tree classes fat)
+              (let ((layout (%lay-out (%link tree) width)))
+                (when layout
+                  (%write-set layout classes strings case-fold)))))))))
 
 (defun make-string-set (strings &key case-fold (utf8 t))
   "A set of STRINGS, if there are too many for the prefilter and all can be in
 one; otherwise nil."
   (when (nthcdr +re-teddy-max-literals+ strings)
     (let ((literals (loop for string in strings
-                          for bytes = (%set-literal (map 'list #'char-code string)
-                                                case-fold utf8)
+                          for bytes = (%string-octets string case-fold utf8)
                           unless bytes do (return-from make-string-set nil)
                           collect bytes)))
       (%build-set literals case-fold))))
@@ -495,14 +542,23 @@ place and transition that leave the rows, or END and the state there."
            (type set-index state)
            (type (unsigned-byte 8) class))
   (let* ((kids (logand (aref table state) 511))
-         (words (ash (+ kids 3) -2)))
-    (declare (type set-index words))
-    (dotimes (i words nil)
-      (let ((word (aref table (+ state 2 i))))
-        (dotimes (k 4)
-          (when (= (ldb (byte 8 (* 8 k)) word) class)
-            (return-from %listed
-              (aref table (+ state 2 words (* 4 i) k)))))))))
+         (words (ash (+ kids 3) -2))
+         (to (+ state 2 words)))
+    (declare (type set-index words to))
+    (if (= kids 1)
+        (and (= (logand (aref table (+ state 2)) 255) class)
+             (aref table to))
+        (dotimes (i words nil)
+          (let ((word (aref table (+ state 2 i)))
+                (base (+ to (* 4 i))))
+            (declare (type set-index base))
+            (macrolet ((try (k)
+                         `(when (= (ldb (byte 8 ,(* 8 k)) word) class)
+                            (return-from %listed (aref table (+ base ,k))))))
+              (try 0)
+              (try 1)
+              (try 2)
+              (try 3)))))))
 
 (defun %list-step (set state class)
   "The transition from STATE, which has no row, on CLASS."
@@ -574,28 +630,30 @@ have rows.  Return the byte stopped at, which none has read."
         (a (aref states 0))
         (b (aref states 1))
         (c (aref states 2))
-        (d (aref states 3)))
-    (declare (type set-entry a b c d))
+        (d (aref states 3))
+        (p (the fixnum (+ from n)))
+        (q (the fixnum (+ from n stride)))
+        (r (the fixnum (+ from n (* 2 stride))))
+        (s (the fixnum (+ from n (* 3 stride)))))
+    (declare (type set-entry a b c d)
+             (type fixnum p q r s))
     (when (and (< a rows-end) (< b rows-end) (< c rows-end) (< d rows-end))
       (loop while (< n length)
-            do (macrolet ((next (state lane)
+            do (macrolet ((next (state at)
                             `(aref table
                                    (+ ,state
                                       (aref classes
-                                            (sb-sys:sap-ref-8
-                                             sap (the fixnum
-                                                      (+ from n
-                                                         (* ,lane
-                                                            stride)))))))))
-                 (let ((w (next a 0))
-                       (x (next b 1))
-                       (y (next c 2))
-                       (z (next d 3)))
+                                            (sb-sys:sap-ref-8 sap ,at))))))
+                 (let ((w (next a p))
+                       (x (next b q))
+                       (y (next c r))
+                       (z (next d s)))
                    (declare (type set-entry w x y z))
                    (unless (and (< w rows-end) (< x rows-end)
                                 (< y rows-end) (< z rows-end))
                      (return))
                    (setf a w b x c y d z)
+                   (incf p) (incf q) (incf r) (incf s)
                    (incf n)))))
     (setf (aref states 0) a
           (aref states 1) b
@@ -757,8 +815,12 @@ or -1."
     (declare (type set-index state)
              (type fixnum found))
     (loop for i of-type fixnum from at below limit
-          do (setf state (%child-of (set-start set) (set-edges set) state
-                                    (aref classes (sb-sys:sap-ref-8 sap i))))
+          for class of-type (unsigned-byte 8)
+            = (aref classes (sb-sys:sap-ref-8 sap i))
+          do (setf state (if (= i at)
+                             (aref (set-root set) class)
+                             (%child-of (set-start set) (set-edges set)
+                                        state class)))
              (when (zerop state)
                (return))
              (when (= (sbit (set-ends set) state) 1)
