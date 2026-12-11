@@ -191,4 +191,50 @@ would be read twice.  Ruling out even a few pays, if they are costly ones."
             (return t)))
         (setf from (1+ found))))))
 
+;;; A regexp whose every match ends a line, such as ([a-z]+)+$, is read back
+;;; from the end of each line, which often decides after a few bytes.
+
+(defun %ends-line-p (node)
+  "True if every match of NODE ends at the end of a line."
+  (declare (type list node))
+  (case (first node)
+    (:assert (and (member (second node) '(:eol :eos)) t))
+    (:group (%ends-line-p (third node)))
+    (:alt (every #'%ends-line-p (rest node)))
+    (:repeat (and (plusp (the fixnum (third node)))
+                  (%ends-line-p (second node))))
+    (:seq (loop for part in (reverse (rest node))
+                ;; what takes no bytes may follow the end of the line
+                do (cond ((%ends-line-p part) (return t))
+                         ((not (member (first part) '(:assert :empty)))
+                          (return nil)))))
+    (t nil)))
+
+(defun make-ending-dfa (regexp)
+  "A DFA for LINE-END-SEARCH, or nil if a match of REGEXP can end within a
+line, or the DFA would be too large.  It is for one thread."
+  (declare (type compiled-regexp regexp))
+  (and (%ends-line-p (re-ast regexp))
+       (make-line-dfa regexp +dfa-table-size+ t)))
+
+(defun line-end-search (dfa sap start end)
+  "Return where in SAP[START..END), whose lines end with newlines but maybe the
+last, a line begins that the regexp of DFA may match, or END if none does.
+DFA is of MAKE-ENDING-DFA, and START begins a line."
+  (declare (type line-dfa dfa)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum start end))
+  (let ((from start))
+    (declare (type fixnum from))
+    (loop while (< from end)
+          do (let* ((newline (simd-find-u8-sap-forward sap from end 10))
+                    (stop (if (< newline 0) end newline)))
+               (declare (type fixnum newline stop))
+               ;; nil when a match ends at the end of the line
+               (unless (%match-ending-p dfa sap from stop stop)
+                 (return-from line-end-search from))
+               (setf from (1+ stop))))
+    end))
+
 ;;; regex-suffix.cl ends here
+

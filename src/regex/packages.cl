@@ -49,6 +49,8 @@
    #:%broadcast-8
    #:%call-regex-jit
    #:%next-start
+   #:make-ending-dfa
+   #:line-end-search
    #:%cr-match-mask
    #:%cr-scalar-match-p
    #:%load-8
