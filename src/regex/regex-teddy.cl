@@ -23,7 +23,7 @@
 
 (declaim (optimize (speed 3) (safety 1)))
 
-(defconstant +fat-teddy-max+ 64
+(defconstant +fat-teddy-max+ 128
   "The most strings the sixteen buckets are used for.")
 
 (defstruct (fat-teddy (:conc-name fat-) (:constructor %make-fat)
