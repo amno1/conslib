@@ -112,6 +112,7 @@
    #:+at-symlink-nofollow+
    #:+sizeof-tm+
    #:*help-header*
+   #:*package-help-header*
    #:*copyright-header*
    #:print-version-info
    #:define-main

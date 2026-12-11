@@ -87,6 +87,16 @@ Full documentation <https://www.gnu.org/software/coreutils/~a>
 or available locally via: info '(coreutils) ~:*~a invocation'
 ")
 
+(defvar *package-help-header*
+  "Report bugs at git@github.com/amno1/consutils.
+GNU ~a home page: <https://www.gnu.org/software/~:*~a/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
+Full documentation <https://www.gnu.org/software/~:*~a/manual/>
+or available locally via: info ~:*~a
+"
+  "The end of --help for a program that is a GNU package of its own, which
+the program's name is formatted into.  *HELP-HEADER* is the coreutils one.")
+
 (defvar *copyright-header*
   "Copyright (C) 2026 A. Miller.
 License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
