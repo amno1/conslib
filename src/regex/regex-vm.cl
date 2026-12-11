@@ -742,6 +742,14 @@ Returns the exclusive match end position, or -1."
                    do (incf pc (1+ (svref *re-opcode-extras* op))))))
     (equal ops (list +re-exactn+ +re-succeed+))))
 
+(defun required-string-p (regexp)
+  "True if REGEXP has a string, or one of several, that every match has."
+  (declare (type compiled-regexp regexp))
+  (and (or (member (pf-kind (re-prefilter regexp))
+                   '(:literal :lead-cs-literal :teddy))
+           (re-required regexp))
+       t))
+
 (defun required-string-position (regexp sap from stop)
   "Return where the string, or one of the strings, that every match of REGEXP
 has next begins in SAP[FROM..STOP), STOP if nowhere, or NIL if REGEXP has no
