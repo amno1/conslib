@@ -124,7 +124,7 @@ reads from where a match ends towards where it begins."
 
 ;;; States
 
-(defun %holds-p (assertion before after)
+(defun %holdsp (assertion before after)
   "True if ASSERTION holds between BEFORE and AFTER, which are :newline, for
 a line's edge, :word, :other or :high."
   (let ((word-before (eq before :word))
@@ -157,8 +157,8 @@ The second value is true if the match state is reached."
                    (:match (setf matched t))
                    (:split (push (aref (nfa-next nfa) state) states)
                            (push (aref (nfa-other nfa) state) states))
-                   (:assert (when (%holds-p (aref (nfa-args nfa) state)
-                                            before after)
+                   (:assert (when (%holdsp (aref (nfa-args nfa) state)
+                                           before after)
                               (push (aref (nfa-next nfa) state)
                                     states)))))))
     (values found matched)))
@@ -236,7 +236,7 @@ The second value is true if the match state is reached."
                        (states (%add-row dfa after states))
                        (t (%dead-entry dfa)))))))))
 
-(defun %full-p (dfa)
+(defun %fullp (dfa)
   "True if the table of DFA may have no room for another state."
   (declare (type line-dfa dfa))
   (> (* (+ 2 (length (dfa-rows dfa))) (dfa-width dfa))
@@ -258,9 +258,9 @@ had to be cleared so often that the DFA is not worth it."
   (declare (type line-dfa dfa)
            (type fixnum entry)
            (type (unsigned-byte 8) byte))
-  (when (and (%full-p dfa) (< (length (dfa-table dfa)) (dfa-limit dfa)))
+  (when (and (%fullp dfa) (< (length (dfa-table dfa)) (dfa-limit dfa)))
     (%grow-table dfa))
-  (when (%full-p dfa)
+  (when (%fullp dfa)
     ;; keep the state we are in
     (let ((row (aref (dfa-rows dfa) (floor (- entry 2) (dfa-width dfa)))))
       (when (and (> (incf (dfa-clears dfa)) 3)
@@ -533,7 +533,7 @@ if the DFA gave up, and cannot tell."
 
 ;;; Certainty
 
-(defun %ascii-p (sap start end)
+(defun %asciip (sap start end)
   "True if SAP[START..END) holds ASCII bytes only."
   (declare (type sb-sys:system-area-pointer sap)
            (type fixnum start end))
@@ -541,11 +541,11 @@ if the DFA gave up, and cannot tell."
     (declare (type fixnum at))
     (loop while (<= (+ at 8) end)
           do (when (logtest (sb-sys:sap-ref-64 sap at) #x8080808080808080)
-               (return-from %ascii-p nil))
+               (return-from %asciip nil))
              (incf at 8))
     (loop while (< at end)
           do (when (>= (sb-sys:sap-ref-8 sap at) 128)
-               (return-from %ascii-p nil))
+               (return-from %asciip nil))
              (incf at))
     t))
 
@@ -556,6 +556,6 @@ that the engine need not confirm it."
            (type sb-sys:system-area-pointer sap)
            (type fixnum start end))
   (and (dfa-exact dfa)
-       (%ascii-p sap start end)))
+       (%asciip sap start end)))
 
 ;;; regex-dfa.cl ends here

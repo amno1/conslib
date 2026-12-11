@@ -150,22 +150,22 @@ WANTED is nil, then NEXT."
 
 ;;; The tree
 
-(defun %repeating-p (node)
+(defun %repeatingp (node)
   "True if something in NODE may be repeated more than once."
   (declare (type list node))
   (case (first node)
-    (:group (%repeating-p (third node)))
-    ((:seq :alt) (some #'%repeating-p (rest node)))
+    (:group (%repeatingp (third node)))
+    ((:seq :alt) (some #'%repeatingp (rest node)))
     (:repeat (let ((most (fourth node)))
                (declare (type fixnum most))
                (or (< most 0)
                    (> most 1)
-                   (%repeating-p (second node)))))))
+                   (%repeatingp (second node)))))))
 
 (defun regexp-repeats-p (regexp)
   "True if REGEXP may repeat something more than once."
   (declare (type compiled-regexp regexp))
-  (and (%repeating-p (re-ast regexp)) t))
+  (and (%repeatingp (re-ast regexp)) t))
 
 (defun %empty-at-p (node edge)
   "True if NODE matches the empty string wherever EDGE holds, which is :bol or

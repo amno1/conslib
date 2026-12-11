@@ -70,20 +70,20 @@
 
 ;;; Flattening & literal extraction
 
-(declaim (inline alternative-p char-item-p item-width))
-(defun alternative-p (node)
+(declaim (inline alternativep char-item-p item-width))
+(defun alternativep (node)
   (eq (first node) :alt))
 
 (defun flatten-node (node)
   (case (first node)
     (:seq (mapcan #'flatten-node (rest node)))
-    (:group (if (alternative-p (third node))
+    (:group (if (alternativep (third node))
                 (list node)
                 (flatten-node (third node))))
     (t (list node))))
 
 (defun ast-flat-items (ast)
-  (unless (alternative-p ast)
+  (unless (alternativep ast)
     (flatten-node ast)))
 
 (defun item-width (node &optional (utf8 t))
