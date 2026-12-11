@@ -162,13 +162,16 @@ ITEMS are the nodes that the pattern matches in sequence."
         (when (plusp (length vec))
           vec)))))
 
-(defun teddy-fill-pos-tables (literals pos case-fold)
-  "Build widened 128-byte nibble table for byte POS across LITERALS."
-  (let ((lo (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))
+(defun teddy-fill-pos-tables (literals pos case-fold &optional runs)
+  "Build widened 128-byte nibble table for byte POS across LITERALS.  They go
+to the eight buckets in turn, or in runs of neighbours if RUNS."
+  (let ((count (length literals))
+        (lo (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))
         (hi (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
     (loop for lit across literals
           for idx of-type fixnum from 0
-          for bit of-type (unsigned-byte 8) = (ash 1 (logand idx 7))
+          for bit of-type (unsigned-byte 8)
+            = (ash 1 (if runs (floor (* idx 8) count) (logand idx 7)))
           for b of-type (unsigned-byte 8) = (aref (the ub8-vector lit) pos)
           do (flet ((add-byte (byte)
                       (setf (aref lo (logand byte 15))

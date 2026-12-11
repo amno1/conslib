@@ -16,7 +16,8 @@
 
 ;;; Teddy with sixteen buckets, for more strings than the eight buckets of the
 ;;; prefilter tell apart.  A place is looked at where, for one bucket, each of
-;;; its first three bytes is one that a string of the bucket has there.
+;;; its first bytes, three or else two, is one that a string of the bucket has
+;;; there.
 
 (in-package :cons-rg)
 
@@ -28,33 +29,42 @@
 (defstruct (fat-teddy (:conc-name fat-) (:constructor %make-fat)
                       (:copier nil) (:predicate nil))
   "The tables that find the strings.  Threads may share them."
-  ;; for the first eight buckets and then the others, one for each of three
-  ;; bytes
+  ;; for the first eight buckets and then the others, one for each byte
   (tables nil :type simple-vector)
+  ;; how many first bytes are looked at
+  (bytes 3 :type (integer 2 3))
   ;; by first byte, the strings that begin with it
   (by-first nil :type simple-vector)
   (case-fold nil :type boolean))
 
-(defun %fat-tables (literals case-fold length)
-  "The three nibble tables of LITERALS, whose shortest has LENGTH bytes."
+(defun %fat-tables (literals case-fold bytes)
+  "The nibble tables of the first BYTES bytes of LITERALS."
   (declare (type simple-vector literals)
-           (type fixnum length))
-  (loop for position from 0 below 3
-        collect (if (< position length)
-                    (teddy-fill-pos-tables literals position case-fold)
-                    ;; every byte passes
-                    (make-array 128 :element-type '(unsigned-byte 8)
-                                    :initial-element 255))))
+           (type (integer 2 3) bytes))
+  (loop for position from 0 below bytes
+        collect (teddy-fill-pos-tables literals position case-fold t)))
+
+(defun %literal< (a b)
+  "True if the string A comes before B, going by their bytes."
+  (declare (type ub8-vector a b))
+  (let ((at (mismatch a b)))
+    (and at
+         (< at (length b))
+         (or (= at (length a))
+             (< (aref a at) (aref b at))))))
 
 (defun %fat-by-first (literals case-fold)
   "By first byte, the LITERALS that begin with it, in either case if CASE-FOLD."
   (let ((by-first (make-array 256 :initial-element nil)))
-    (dolist (literal literals by-first)
+    (dolist (literal literals)
       (declare (type ub8-vector literal))
       (let ((byte (aref literal 0)))
         (push literal (svref by-first byte))
         (when (and case-fold (<= 97 byte 122))
-          (push literal (svref by-first (- byte 32))))))))
+          (push literal (svref by-first (- byte 32))))))
+    (dotimes (byte 256 by-first)
+      (setf (svref by-first byte)
+            (coerce (the list (svref by-first byte)) 'simple-vector)))))
 
 (defun make-fat-teddy (literals case-fold)
   "A scanner for LITERALS, or nil if there are too many, or one is too short."
@@ -66,18 +76,17 @@
                (>= shortest 2)
                (plusp (the fixnum (regex-simd-width 1))))
       ;; those that begin alike share buckets, which then pass fewer places
-      (let* ((sorted (sort (coerce literals 'simple-vector)
-                           (lambda (a b)
-                             (< (aref (the ub8-vector a) 0)
-                                (aref (the ub8-vector b) 0)))))
-             (half (ceiling count 2)))
+      (let ((sorted (sort (coerce literals 'simple-vector) #'%literal<))
+            (half (ceiling count 2))
+            (bytes (if (= shortest 2) 2 3)))
         (%make-fat
          :case-fold (and case-fold t)
+         :bytes bytes
          :by-first (%fat-by-first literals case-fold)
          :tables (coerce (append (%fat-tables (subseq sorted 0 half)
-                                              case-fold shortest)
+                                              case-fold bytes)
                                  (%fat-tables (subseq sorted half)
-                                              case-fold shortest))
+                                              case-fold bytes))
                          'simple-vector))))))
 
 (declaim (inline %fat-match-p))
@@ -86,34 +95,101 @@
   (declare (type fat-teddy fat)
            (type sb-sys:system-area-pointer sap)
            (type fixnum at end))
-  (loop for literal in (svref (fat-by-first fat) (sb-sys:sap-ref-8 sap at))
+  (loop for literal across (the simple-vector
+                                (svref (fat-by-first fat)
+                                       (sb-sys:sap-ref-8 sap at)))
         thereis (and (<= (length (the ub8-vector literal)) (- end at))
                      (literal-at-sap sap at literal (fat-case-fold fat)))))
 
 (defmacro %and-8 (a b)
-  (if (simd-backend-p "avx512")
-      `(avx512bw:u8.64-and ,a ,b)
-      `(avx2:u8.32-and ,a ,b)))
+  (cond
+    ((simd-backend-p "avx512")
+     #+#.(cl:if (cl:find-package "SB-SIMD-AVX512BW") '(and) '(or))
+     `(avx512bw:u8.64-and ,a ,b)
+     #-#.(cl:if (cl:find-package "SB-SIMD-AVX512BW") '(and) '(or))
+     (error "AVX-512BW not available"))
+    ((simd-backend-p "avx2")
+     #+#.(cl:if (cl:find-package "SB-SIMD-AVX2") '(and) '(or))
+     `(avx2:u8.32-and ,a ,b)
+     #-#.(cl:if (cl:find-package "SB-SIMD-AVX2") '(and) '(or))
+     (error "AVX2 not available"))
+    (t (error "Scalar backend"))))
+
+(defmacro %high-nibbles (vector nibble)
+  "The upper four bits of each byte of VECTOR, as the lower four."
+  (cond
+    ((simd-backend-p "avx512")
+     #+#.(cl:if (cl:find-package "SB-SIMD-AVX512BW") '(and) '(or))
+     `(avx512bw:u8.64-and
+       (avx512bw:u8.64!
+        (avx512bw:u16.32-shiftr (avx512bw:u16.32! ,vector) 4))
+       ,nibble)
+     #-#.(cl:if (cl:find-package "SB-SIMD-AVX512BW") '(and) '(or))
+     (error "AVX-512BW not available"))
+    ((simd-backend-p "avx2")
+     #+#.(cl:if (cl:find-package "SB-SIMD-AVX2") '(and) '(or))
+     `(avx2:u8.32-and
+       (avx2:u8.32! (avx2:u32.8-shiftr (avx2:u32.8! ,vector) 4))
+       ,nibble)
+     #-#.(cl:if (cl:find-package "SB-SIMD-AVX2") '(and) '(or))
+     (error "AVX2 not available"))
+    (t (error "Scalar backend"))))
+
+(defmacro %lookup-8 (low high lows highs)
+  "The bits of the buckets that LOW and HIGH, nibbles of bytes, are in."
+  (cond
+    ((simd-backend-p "avx512")
+     #+#.(cl:if (cl:find-package "SB-SIMD-AVX512BW") '(and) '(or))
+     `(avx512bw:u8.64-and (avx512bw:u8.64-shuffle ,lows ,low)
+                          (avx512bw:u8.64-shuffle ,highs ,high))
+     #-#.(cl:if (cl:find-package "SB-SIMD-AVX512BW") '(and) '(or))
+     (error "AVX-512BW not available"))
+    ((simd-backend-p "avx2")
+     #+#.(cl:if (cl:find-package "SB-SIMD-AVX2") '(and) '(or))
+     `(avx2:u8.32-and (avx2:u8.32-shuffle ,lows ,low)
+                      (avx2:u8.32-shuffle ,highs ,high))
+     #-#.(cl:if (cl:find-package "SB-SIMD-AVX2") '(and) '(or))
+     (error "AVX2 not available"))
+    (t (error "Scalar backend"))))
+
+(defmacro %with-nibbles ((low high vector nibble) &body body)
+  "Run BODY with LOW and HIGH bound to the halves of the bytes of VECTOR."
+  (let ((v (gensym "VECTOR")))
+    `(let* ((,v ,vector)
+            (,low (%and-8 ,v ,nibble))
+            (,high (%high-nibbles ,v ,nibble)))
+       ,@body)))
 
 (defmacro %fat-mask (sap at nibble tables)
-  "A bit for each place of the vector at AT where some bucket passes."
-  (destructuring-bind (l0 h0 l1 h1 l2 h2 m0 k0 m1 k1 m2 k2) tables
-    `(let ((v0 (%load-8 ,sap ,at))
-           (v1 (%load-8 ,sap (+ ,at 1)))
-           (v2 (%load-8 ,sap (+ ,at 2))))
-       (%nonzero-mask-8
-        (%or-8 (%and-8 (%and-8 (%lut-nibble-and v0 ,l0 ,h0 ,nibble)
-                               (%lut-nibble-and v1 ,l1 ,h1 ,nibble))
-                       (%lut-nibble-and v2 ,l2 ,h2 ,nibble))
-               (%and-8 (%and-8 (%lut-nibble-and v0 ,m0 ,k0 ,nibble)
-                               (%lut-nibble-and v1 ,m1 ,k1 ,nibble))
-                       (%lut-nibble-and v2 ,m2 ,k2 ,nibble)))))))
+  "A bit for each place of the vector at AT where some bucket passes.  TABLES
+has those of two or three bytes for one half, then for the other."
+  (declare (type list tables))
+  (let ((bytes (floor (length tables) 4))
+        (lows (loop repeat 3 collect (gensym "LOW")))
+        (highs (loop repeat 3 collect (gensym "HIGH"))))
+    (flet ((half (names)
+             (reduce (lambda (a b) `(%and-8 ,a ,b))
+                     (loop for (low-table high-table) on names by #'cddr
+                           for low in lows
+                           for high in highs
+                           collect `(%lookup-8 ,low ,high
+                                               ,low-table ,high-table)))))
+      (let ((form `(%nonzero-mask-8
+                    (%or-8 ,(half (subseq tables 0 (* 2 bytes)))
+                           ,(half (subseq tables (* 2 bytes)))))))
+        (loop for i from (1- bytes) downto 0
+              do (setf form `(%with-nibbles (,(nth i lows) ,(nth i highs)
+                                             (%load-8 ,sap (+ ,at ,i))
+                                             ,nibble)
+                               ,form)))
+        form))))
 
 (defmacro %with-fat-tables ((fat nibble names) &body body)
-  "Run BODY with the halves of the six tables of FAT loaded into NAMES."
+  "Run BODY with the halves of the tables of FAT loaded into NAMES."
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((vectors (loop repeat 6 collect (gensym "TABLE")))
-        (saps (loop repeat 6 collect (gensym "SAP"))))
+  (let* ((count (floor (length names) 2))
+         (vectors (loop repeat count collect (gensym "TABLE")))
+         (saps (loop repeat count collect (gensym "SAP"))))
     `(let ,(loop for vector in vectors
                  for i from 0
                  collect `(,vector (svref (fat-tables ,fat) ,i)))
@@ -129,45 +205,58 @@
                 (,nibble (%broadcast-8 15)))
            ,@body)))))
 
+(defmacro %fat-vectors (fat sap start end names)
+  "Return from %FAT-SCAN with the first place in SAP[START..END), which holds
+a vector and the bytes read past it, where a string of FAT is, or END."
+  (declare (type list names))
+  (let* ((width (the fixnum (regex-simd-width 1)))
+         (bytes (floor (length names) 4))
+         (reach (the (mod 128) (+ width bytes -1))))
+    `(%with-fat-tables (,fat nibble ,names)
+       (let ((at ,start)
+             (done ,start))
+         (declare (type fixnum at done))
+         (loop
+           (let ((mask (%fat-mask ,sap at nibble ,names)))
+             (declare (type (unsigned-byte 64) mask))
+             (loop while (plusp mask)
+                   do (let ((place (+ at (the (mod 64) (ftzcnt mask)))))
+                        (when (and (>= place done)
+                                   (%fat-match-p ,fat ,sap place ,end))
+                          (return-from %fat-scan place))
+                        (setf mask (logand mask (1- mask))))))
+           (setf done (+ at ,width))
+           (when (> (+ done ,(1- bytes)) (1- ,end))
+             (return-from %fat-scan ,end))
+           ;; the last vector may go over places already looked at
+           (setf at (min done (- ,end ,reach))))))))
+
 (defun %fat-scan (fat sap start end)
-  "The first place in whole vectors of SAP[START..END) where a string of FAT is.
-Return it and true, or the place the vectors stopped at and nil."
+  "Where the first string of FAT in SAP[START..END) begins, or END; nil if
+that span is too short for a vector."
   (declare (type fat-teddy fat)
            (type sb-sys:system-area-pointer sap)
            (type fixnum start end)
            (optimize (speed 3) (safety 0) (debug 0)))
-  (let ((at start))
-    (declare (type fixnum at))
-    #.(let ((width (regex-simd-width 1))
-            (names '(l0 h0 l1 h1 l2 h2 m0 k0 m1 k1 m2 k2)))
-        (when (plusp width)
-          `(%with-fat-tables (fat nibble ,names)
-             ;; two bytes more are read for the second and third
-             (loop while (<= (+ at ,(+ width 2)) end)
-                   do (let ((mask (%fat-mask sap at nibble ,names)))
-                        (declare (type (unsigned-byte 64) mask))
-                        (loop while (plusp mask)
-                              do (let ((place (+ at (the (mod 64)
-                                                         (ftzcnt mask)))))
-                                   (when (%fat-match-p fat sap place end)
-                                     (return-from %fat-scan
-                                       (values place t)))
-                                   (setf mask (logand mask (1- mask))))))
-                      (incf at ,width)))))
-    (values at nil)))
+  #.(let ((width (regex-simd-width 1)))
+      (when (plusp width)
+        `(if (= (fat-bytes fat) 2)
+             (when (> (- end start) ,width)
+               (%fat-vectors fat sap start end
+                             (l0 h0 l1 h1 m0 k0 m1 k1)))
+             (when (> (- end start) ,(1+ width))
+               (%fat-vectors fat sap start end
+                             (l0 h0 l1 h1 l2 h2 m0 k0 m1 k1 m2 k2)))))))
 
 (defun fat-teddy-find (fat sap start end)
   "Where the leftmost string of FAT in SAP[START..END) begins, or END."
   (declare (type fat-teddy fat)
            (type sb-sys:system-area-pointer sap)
            (type fixnum start end))
-  (multiple-value-bind (at found) (%fat-scan fat sap start end)
-    (declare (type fixnum at))
-    (if found
-        at
-        (loop for place of-type fixnum from at below end
-              when (%fat-match-p fat sap place end)
-                return place
-              finally (return end)))))
+  (or (%fat-scan fat sap start end)
+      (loop for place of-type fixnum from start below end
+            when (%fat-match-p fat sap place end)
+              return place
+            finally (return end))))
 
 ;;; regex-teddy.cl ends here
