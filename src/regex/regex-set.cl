@@ -39,6 +39,15 @@
 (defconstant +set-dead+ (1- (ash 1 31))
   "The transition that no match can come after.")
 
+(defconstant +set-prefix+ 256
+  "Bytes read in one lane first, where a match may well be.")
+
+(defconstant +set-first-window+ 4096
+  "Bytes four lanes first share.")
+
+(defconstant +set-last-window+ (ash 1 16)
+  "The most bytes four lanes share, as a window with a match is read for.")
+
 (deftype set-index ()
   "A state, an offset in the table, or a position in a string."
   '(integer 0 #.(ash 1 30)))
@@ -67,6 +76,10 @@
   (fat nil :type (or null fat-teddy))
   ;; the bytes the strings begin with, if they are few enough to look for
   (first nil :type (or null re-prefilter))
+  ;; enough states have rows for four lanes to be worth it
+  (shallow nil :type boolean)
+  ;; the length of the longest string
+  (longest 1 :type set-index)
   ;; the tree of the strings, for matching at one place
   (start nil :type set-vector)
   (edges nil :type set-octets)
@@ -382,6 +395,14 @@ number 0 is for the others, and no string holds a newline."
       (and (member (pf-kind found) '(:byte :bytes2 :bytes4))
            found))))
 
+(defun %longest (strings)
+  "The length of the longest of STRINGS."
+  (declare (type list strings))
+  (let ((longest 1))
+    (declare (type set-index longest))
+    (dolist (string strings longest)
+      (setf longest (max longest (length (the ub8-vector string)))))))
+
 (defun %write-set (layout classes strings case-fold)
   "The set that LAYOUT lays out, which is that of STRINGS."
   (declare (type set-layout layout)
@@ -397,6 +418,9 @@ number 0 is for the others, and no string holds a newline."
     (%make-set :classes classes :table table
                :fat (make-fat-teddy strings case-fold)
                :first (%first-bytes strings case-fold)
+               :longest (%longest strings)
+               ;; with more lists the lanes keep stopping for one another
+               :shallow (<= (links-count links) (* 8 rows))
                :width (layout-width layout)
                ;; each row is a length and WIDTH transitions
                :rows-end (* rows (1+ (layout-width layout)))
@@ -528,6 +552,149 @@ where that is and the transition, or END and anything."
       (aref (set-table set) (+ state class))
       (%list-step set state class)))
 
+;;; Four lanes: four quarters of a window read side by side, so that the table
+;;; is waited for in four places at once.  Each begins as many bytes early as
+;;; the longest string less one, from the root.
+
+(deftype set-lanes ()
+  '(simple-array (unsigned-byte 32) (4)))
+
+(defun %dense-lanes (set sap states from stride n length)
+  "Read on in the four lanes, from their Nth byte of LENGTH, while STATES all
+have rows.  Return the byte stopped at, which none has read."
+  (declare (type string-set set)
+           (type sb-sys:system-area-pointer sap)
+           (type set-lanes states)
+           (type set-index n length stride)
+           (type fixnum from))
+  ;; no calls here, so that all of it stays in registers
+  (let ((classes (set-classes set))
+        (table (set-table set))
+        (rows-end (set-rows-end set))
+        (a (aref states 0))
+        (b (aref states 1))
+        (c (aref states 2))
+        (d (aref states 3)))
+    (declare (type set-entry a b c d))
+    (when (and (< a rows-end) (< b rows-end) (< c rows-end) (< d rows-end))
+      (loop while (< n length)
+            do (macrolet ((next (state lane)
+                            `(aref table
+                                   (+ ,state
+                                      (aref classes
+                                            (sb-sys:sap-ref-8
+                                             sap (the fixnum
+                                                      (+ from n
+                                                         (* ,lane
+                                                            stride)))))))))
+                 (let ((w (next a 0))
+                       (x (next b 1))
+                       (y (next c 2))
+                       (z (next d 3)))
+                   (declare (type set-entry w x y z))
+                   (unless (and (< w rows-end) (< x rows-end)
+                                (< y rows-end) (< z rows-end))
+                     (return))
+                   (setf a w b x c y d z)
+                   (incf n)))))
+    (setf (aref states 0) a
+          (aref states 1) b
+          (aref states 2) c
+          (aref states 3) d)
+    n))
+
+(defun %lane-hit (set sap states from stride n length)
+  "After each lane has read its Nth byte: where the first string to end in the
+lanes is, and the transition there; nil if no lane has found one."
+  (declare (type string-set set)
+           (type sb-sys:system-area-pointer sap)
+           (type set-lanes states)
+           (type fixnum from)
+           (type set-index stride n length))
+  (dotimes (lane 4 nil)
+    (when (>= (aref states lane) +set-accept+)
+      ;; an earlier lane may yet find one before this
+      (dotimes (earlier lane)
+        (let* ((begin (the fixnum (+ from (the fixnum (* earlier stride)))))
+               (end (the fixnum (+ begin length))))
+          (declare (type fixnum begin end))
+          (multiple-value-bind (at state)
+              (%advance set sap (the fixnum (+ begin n 1)) end
+                        (aref states earlier))
+            (when (< (the fixnum at) end)
+              (return-from %lane-hit (values at state))))))
+      (return (values (the fixnum
+                           (+ from (the fixnum (+ (the fixnum (* lane stride))
+                                                  n))))
+                      (aref states lane))))))
+
+(defun %lanes (set sap from stop state)
+  "As %ADVANCE from FROM to STOP in four lanes, for a state that does not
+accept, in a span much longer than the longest string."
+  (declare (type string-set set)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum from stop)
+           (type set-entry state))
+  (let* ((overlap (1- (set-longest set)))
+         (length (ash (the set-index (+ (the set-index (- stop from))
+                                        (* 3 overlap)))
+                      -2))
+         (stride (- length overlap))
+         (states (make-array 4 :element-type '(unsigned-byte 32)
+                               :initial-element 0))
+         (n 0))
+    (declare (type set-index overlap length stride n)
+             (dynamic-extent states))
+    (setf (aref states 0) state)
+    (loop
+      (setf n (%dense-lanes set sap states from stride n length))
+      (when (>= n length)
+        (return))
+      ;; some lane is in a state with a list, or comes to a match
+      (dotimes (lane 4)
+        (setf (aref states lane)
+              (%step set (aref states lane)
+                     (aref (set-classes set)
+                           (sb-sys:sap-ref-8
+                            sap (+ from n (* lane stride)))))))
+      (multiple-value-bind (at hit)
+          (%lane-hit set sap states from stride n length)
+        (when at
+          (return-from %lanes (values at hit))))
+      (incf n))
+    ;; the last lane stops short by the bytes that did not divide
+    (%advance set sap (the fixnum (+ from (the set-index (+ (* 3 stride)
+                                                           length))))
+              stop (aref states 3))))
+
+(defun %windowed-search (set sap start end)
+  "STRING-SET-SEARCH in windows that grow, each read in four lanes."
+  (declare (type string-set set)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum start end))
+  (let ((least (max 512 (* 16 (set-longest set))))
+        (size +set-first-window+)
+        (from (min end (+ start +set-prefix+)))
+        (state 0))
+    (declare (type fixnum least size from)
+             (type set-entry state))
+    (multiple-value-bind (at next) (%advance set sap start from state)
+      (when (< (the fixnum at) from)
+        (return-from %windowed-search at))
+      (setf state next))
+    (loop while (< from end)
+          do (let ((stop (min end (+ from size))))
+               (multiple-value-bind (at next)
+                   (if (>= (- stop from) least)
+                       (%lanes set sap from stop state)
+                       (%advance set sap from stop state))
+                 (when (< (the fixnum at) stop)
+                   (return-from %windowed-search at))
+                 (setf state next
+                       from stop
+                       size (min +set-last-window+ (* 2 size))))))
+    end))
+
 (defun %first-search (set sap start end)
   "STRING-SET-SEARCH, skipping from the root to a byte a string begins with."
   (declare (type string-set set)
@@ -561,6 +728,8 @@ before it begins.  END if there is none."
          (fat-teddy-find (set-fat set) sap start end))
         ((set-first set)
          (%first-search set sap start end))
+        ((and (set-shallow set) (> (- end start) (+ +set-prefix+ 512)))
+         (%windowed-search set sap start end))
         ;; nothing is dead before a match
         (t (values (%advance set sap start end 0)))))
 
