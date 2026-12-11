@@ -48,4 +48,5 @@
                              (src "regex-vm")
                              (src "regex-nfa")
                              (src "regex-dfa")
+                             (src "regex-set")
                              (src "regex-suffix")))))
