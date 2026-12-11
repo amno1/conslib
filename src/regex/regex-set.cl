@@ -14,53 +14,59 @@
 ;;;; You should have received a copy of the GNU General Public License
 ;;;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-;;; The Aho-Corasick automaton.  States are numbered by depth.  The shallow ones,
-;;; where a search mostly is, have rows in a full table.  The others have the
-;;; list of their children and the state to try next.  A state is handed about
-;;; as an offset: of its row, or past the table, its place among the others.
+;;; The Aho-Corasick automaton, which finds the leftmost match and the longest
+;;; there: a state where a string ends does not fail to another.  The states,
+;;; numbered by depth, are kept in one vector.  The first have a full row, which
+;;; holds a transition for each byte class and the length of a match that ends
+;;; there.  The others hold that length with the number of their children, the
+;;; state to try next, the classes of the children, four to a word, and the
+;;; transitions to them.  A transition is the offset of a state, with
+;;; +SET-ACCEPT+ if a match ends there, or +SET-DEAD+.
 
 (in-package :cons-rg)
 
 (declaim (optimize (speed 3) (safety 1)))
 
-(defconstant +set-dense-limit+ (ash 1 20)
-  "The most entries the full table has: 4 MiB.")
+(defvar *set-row-limit* (ash 1 20)
+  "The most entries the full rows of a string set have: 4 MiB.")
 
-(defconstant +set-max-states+ (ash 1 23)
+(defconstant +set-max-states+ (ash 1 22)
   "The most states the strings of a set may make.")
 
 (defconstant +set-accept+ (ash 1 31)
-  "The bit of a transition that says a string ends where it leads.")
+  "The bit of a transition that says a match ends where it leads.")
+
+(defconstant +set-dead+ (1- (ash 1 31))
+  "The transition that no match can come after.")
 
 (deftype set-index ()
   "A state, an offset in the table, or a position in a string."
   '(integer 0 #.(ash 1 30)))
 
 (deftype set-entry ()
-  "A transition: a set-index, with +SET-ACCEPT+ or without."
+  "A transition: a set-index, with +SET-ACCEPT+ or without, or +SET-DEAD+."
   '(unsigned-byte 32))
 
 (deftype set-vector ()
   "A vector of states or transitions."
   '(simple-array (unsigned-byte 32) (*)))
 
+(deftype set-octets ()
+  "A vector of byte classes."
+  '(simple-array (unsigned-byte 8) (*)))
+
 (defstruct (string-set (:conc-name set-) (:constructor %make-set)
                        (:copier nil) (:predicate nil))
   "A table that finds any of many strings.  Threads may share it."
   (classes nil :type (simple-array (unsigned-byte 8) (256)))
+  (table nil :type set-vector)
+  ;; where the full rows end
+  (rows-end 0 :type set-index)
   (width 1 :type (integer 1 256))
-  ;; the full rows: how many, how long all of them are, and the entries
-  (dense-count 1 :type set-index)
-  (dense-end 1 :type set-index)
-  (dense nil :type set-vector)
-  ;; the children of state S are those from (START S) to before (START (1+ S))
+  ;; the tree of the strings, for matching at one place
   (start nil :type set-vector)
-  (edges nil :type (simple-array (unsigned-byte 8) (*)))
-  ;; the state to try next, for those without a row
-  (fail nil :type set-vector)
-  (accepts nil :type simple-bit-vector)
-  (ends nil :type simple-bit-vector)
-  (longest 0 :type set-index))
+  (edges nil :type set-octets)
+  (ends nil :type simple-bit-vector))
 
 (defun %words (size)
   "SIZE zeros of 32 bits."
@@ -160,11 +166,22 @@ numbered anew so that the children of each state follow one another."
 
 ;;; Where to go on a byte that no child is for
 
+(defstruct (set-links (:conc-name links-) (:copier nil) (:predicate nil))
+  "The numbered tree, with where each state goes on when it has no child."
+  (start nil :type set-vector)
+  (edges nil :type set-octets)
+  (ends nil :type simple-bit-vector)
+  (count 1 :type set-index)
+  ;; by state: the one to try next, or COUNT for none, and the length of the
+  ;; match that ends there, or 0
+  (fail nil :type set-vector)
+  (lengths nil :type set-vector))
+
 (declaim (inline %child-of))
 (defun %child-of (start edges state class)
   "The child of STATE on CLASS, or 0."
   (declare (type set-vector start)
-           (type (simple-array (unsigned-byte 8) (*)) edges)
+           (type set-octets edges)
            (type set-index state)
            (type (unsigned-byte 8) class))
   (loop for at of-type set-index
@@ -173,96 +190,157 @@ numbered anew so that the children of each state follow one another."
           return at
         finally (return 0)))
 
-(defun %link (set state child to)
-  "Have CHILD of STATE go on at TO, and accept if either does."
-  (declare (type string-set set)
-           (type set-index state child to))
-  (let ((accepts (set-accepts set)))
-    (setf (aref (set-fail set) child) (if (zerop state) 0 to)
-          (sbit accepts child) (logior (sbit (set-ends set) child)
-                                       (if (zerop state) 0 (sbit accepts to))))))
-
-(defun %fill-row (set state)
-  "Fill the row of STATE with states, and link its children."
-  (declare (type string-set set)
-           (type set-index state))
-  (let* ((dense (set-dense set))
-         (width (set-width set))
-         (row (* state width))
-         (other (* (aref (set-fail set) state) width)))
-    (declare (type set-index row other))
-    (when (plusp state)
-      (replace dense dense :start1 row :start2 other :end2 (+ other width)))
-    (loop for child of-type set-index
-            from (aref (set-start set) state)
-              below (aref (set-start set) (1+ state))
-          for class = (aref (set-edges set) child)
-          do (%link set state child (aref dense (+ row class)))
-             (setf (aref dense (+ row class)) child))))
-
-(defun %next-state (set state class)
-  "The state after STATE on CLASS, while the rows still hold states."
-  (declare (type string-set set)
+(defun %next-state (links state class)
+  "The state after STATE, which may be none, on CLASS."
+  (declare (type set-links links)
            (type set-index state)
            (type (unsigned-byte 8) class))
   (loop
-    (when (< state (set-dense-count set))
-      (return (aref (set-dense set) (+ (* state (set-width set)) class))))
-    (let ((child (%child-of (set-start set) (set-edges set) state class)))
-      (when (plusp child)
+    (when (= state (links-count links))
+      (return state))
+    (let ((child (%child-of (links-start links) (links-edges links)
+                            state class)))
+      (when (or (plusp child) (zerop state))
         (return child)))
-    (setf state (aref (set-fail set) state))))
+    (setf state (aref (links-fail links) state))))
 
-(defun %link-sparse (set state)
-  "Link the children of STATE, which has no row."
-  (declare (type string-set set)
+(defun %link-children (links state depth)
+  "Say where the children of STATE, which are DEPTH deep, go on."
+  (declare (type set-links links)
+           (type set-index state depth))
+  (let ((fail (links-fail links))
+        (lengths (links-lengths links))
+        (count (links-count links)))
+    (loop for child of-type set-index
+            from (aref (links-start links) state)
+              below (aref (links-start links) (1+ state))
+          do (cond ((= (sbit (links-ends links) child) 1)
+                    ;; nothing that begins later may be taken now
+                    (setf (aref fail child) count
+                          (aref lengths child) depth))
+                   ((plusp state)
+                    (let ((next (%next-state links (aref fail state)
+                                             (aref (links-edges links) child))))
+                      (setf (aref fail child) next
+                            (aref lengths child)
+                            (if (< next count) (aref lengths next) 0))))))))
+
+(defun %link (tree)
+  "The links of the states of TREE."
+  (declare (type set-tree tree))
+  (multiple-value-bind (start edges ends) (%number-states tree)
+    (let* ((count (tree-count tree))
+           (links (make-set-links :start start :edges edges :ends ends
+                                  :count count :fail (%words count)
+                                  :lengths (%words count)))
+           (depth 1)
+           (last 0))
+      (declare (type set-index count depth last)
+               (type set-vector start))
+      (dotimes (state count links)
+        ;; the states are in order of depth
+        (when (> state last)
+          (incf depth)
+          (setf last (1- (the set-index (aref start state)))))
+        (%link-children links state depth)))))
+
+;;; The table
+
+(defstruct (set-layout (:conc-name layout-) (:copier nil) (:predicate nil))
+  "Where in the table each state goes."
+  (links nil :type set-links)
+  (width 1 :type (integer 1 256))
+  (rows 1 :type set-index)
+  (offsets nil :type set-vector)
+  (size 0 :type set-index))
+
+(defun %kids (links state)
+  "How many children STATE has."
+  (declare (type set-links links)
            (type set-index state))
-  (loop for child of-type set-index
-          from (aref (set-start set) state)
-            below (aref (set-start set) (1+ state))
-        do (%link set state child
-                  (%next-state set (aref (set-fail set) state)
-                               (aref (set-edges set) child)))))
+  (the set-index (- (the set-index (aref (links-start links) (1+ state)))
+                    (the set-index (aref (links-start links) state)))))
 
-;;; From states to offsets
+(defun %lay-out (links width)
+  "Where the states of LINKS go, with WIDTH byte classes, or nil if too far."
+  (declare (type set-links links)
+           (type (integer 1 256) width))
+  (let* ((count (links-count links))
+         ;; the root and its children always have rows
+         (rows (min count (max (1+ (%kids links 0))
+                               (floor (the set-index *set-row-limit*)
+                                      (1+ width)))))
+         (offsets (%words count))
+         (size 0))
+    (declare (type set-index count rows size))
+    (dotimes (state count)
+      (setf (aref offsets state) size)
+      (let ((kids (%kids links state)))
+        (setf size (min (ash 1 30)
+                        (+ size (if (< state rows)
+                                    (1+ width)
+                                    (+ 2 (ceiling kids 4) kids)))))))
+    (when (< size (ash 1 30))
+      (make-set-layout :links links :width width :rows rows
+                       :offsets offsets :size size))))
 
-(declaim (inline %offset))
-(defun %offset (set state)
-  "The offset of STATE."
-  (declare (type string-set set)
+(defun %entry (layout state)
+  "The transition to STATE, which may be none."
+  (declare (type set-layout layout)
            (type set-index state))
-  (let ((count (set-dense-count set)))
-    (the set-index (if (< state count)
-                       (* state (set-width set))
-                       (+ (set-dense-end set) (- state count))))))
+  (let ((links (layout-links layout)))
+    (cond ((= state (links-count links)) +set-dead+)
+          ((plusp (aref (links-lengths links) state))
+           (logior (aref (layout-offsets layout) state) +set-accept+))
+          (t (aref (layout-offsets layout) state)))))
 
-(declaim (inline %number))
-(defun %number (set offset)
-  "The state at OFFSET."
-  (declare (type string-set set)
-           (type set-index offset))
-  (let ((end (set-dense-end set)))
-    (the set-index (if (< offset end)
-                       (floor offset (set-width set))
-                       (+ (set-dense-count set) (- offset end))))))
-
-(declaim (inline %entry))
-(defun %entry (set state)
-  "The transition that leads to STATE."
-  (declare (type string-set set)
+(defun %write-row (layout table state)
+  "Write the row of STATE in TABLE."
+  (declare (type set-layout layout)
+           (type set-vector table)
            (type set-index state))
-  (logior (%offset set state)
-          (if (= (sbit (set-accepts set) state) 1) +set-accept+ 0)))
+  (let* ((links (layout-links layout))
+         (offsets (layout-offsets layout))
+         (row (aref offsets state))
+         (end (+ row (layout-width layout)))
+         (fail (aref (links-fail links) state)))
+    (declare (type set-index row end fail))
+    (cond ((= fail (links-count links))
+           (fill table +set-dead+ :start row :end end))
+          ((plusp state)
+           (replace table table :start1 row :end1 end
+                                :start2 (aref offsets fail))))
+    (setf (aref table end) (ash (aref (links-lengths links) state) 8))
+    (loop for child of-type set-index
+            from (aref (links-start links) state)
+              below (aref (links-start links) (1+ state))
+          do (setf (aref table (+ row (aref (links-edges links) child)))
+                   (%entry layout child)))))
 
-(defun %encode (set)
-  "Turn the states in the table and the links of SET into offsets."
-  (declare (type string-set set))
-  (let ((dense (set-dense set))
-        (fail (set-fail set)))
-    (dotimes (i (set-dense-end set))
-      (setf (aref dense i) (%entry set (aref dense i))))
-    (dotimes (state (length fail))
-      (setf (aref fail state) (%offset set (aref fail state))))))
+(defun %write-list (layout table state)
+  "Write STATE, which has no row, in TABLE."
+  (declare (type set-layout layout)
+           (type set-vector table)
+           (type set-index state))
+  (let* ((links (layout-links layout))
+         (at (aref (layout-offsets layout) state))
+         (first (aref (links-start links) state))
+         (kids (%kids links state))
+         (words (ceiling kids 4))
+         (fail (aref (links-fail links) state)))
+    (declare (type set-index at first kids words fail))
+    (setf (aref table at)
+          (logior kids (ash (aref (links-lengths links) state) 9))
+          (aref table (1+ at))
+          (if (= fail (links-count links))
+              +set-dead+
+              (aref (layout-offsets layout) fail)))
+    ;; the last class fills the last word
+    (dotimes (i (* 4 words))
+      (setf (ldb (byte 8 (* 8 (mod i 4))) (aref table (+ at 2 (floor i 4))))
+            (aref (links-edges links) (+ first (min i (1- kids))))))
+    (dotimes (i kids)
+      (setf (aref table (+ at 2 words i)) (%entry layout (+ first i))))))
 
 ;;; Building
 
@@ -282,40 +360,36 @@ number 0 is for the others, and no string holds a newline."
             do (setf (aref classes upper) (aref classes (+ upper 32)))))
     (values classes count)))
 
-(defun %empty-set (tree classes width longest)
-  "A set with the states of TREE, not yet linked."
-  (declare (type (integer 1 256) width)
-           (type set-index longest))
-  (multiple-value-bind (start edges ends) (%number-states tree)
-    (let* ((count (tree-count tree))
-           (rows (min count (floor +set-dense-limit+ width))))
-      (%make-set
-       :classes classes :width width :longest longest
-       :dense-count rows :dense-end (* rows width)
-       :dense (%words (* rows width))
-       :start start :edges edges :ends ends
-       :fail (%words count) :accepts (%flags count)))))
+(defun %write-set (layout classes)
+  "The set that LAYOUT lays out."
+  (declare (type set-layout layout)
+           (type (simple-array (unsigned-byte 8) (256)) classes))
+  (let* ((links (layout-links layout))
+         (table (%words (layout-size layout)))
+         (rows (layout-rows layout)))
+    (dotimes (state (links-count links))
+      (if (< state rows)
+          (%write-row layout table state)
+          (%write-list layout table state)))
+    (%make-set :classes classes :table table :width (layout-width layout)
+               ;; each row is a length and WIDTH transitions
+               :rows-end (* rows (1+ (layout-width layout)))
+               :start (links-start links) :edges (links-edges links)
+               :ends (links-ends links))))
 
 (defun %build-set (strings case-fold)
   "The set of STRINGS, or nil if they are too long together."
-  (let ((size 1)
-        (longest 0))
-    (declare (type set-index size longest))
+  (let ((size 1))
+    (declare (type set-index size))
     (dolist (string strings)
-      (let ((length (length (the ub8-vector string))))
-        (setf size (min +set-max-states+ (+ size length))
-              longest (max longest length))))
+      (setf size (min +set-max-states+
+                      (+ size (length (the ub8-vector string))))))
     (when (< size +set-max-states+)
       (multiple-value-bind (classes width) (%set-classes strings case-fold)
-        (let ((set (%empty-set (%make-tree strings classes size)
-                               classes width longest)))
-          (dotimes (state (set-dense-count set))
-            (%fill-row set state))
-          (loop for state of-type set-index
-                  from (set-dense-count set) below (length (set-fail set))
-                do (%link-sparse set state))
-          (%encode set)
-          set)))))
+        (let ((layout (%lay-out (%link (%make-tree strings classes size))
+                                width)))
+          (when layout
+            (%write-set layout classes)))))))
 
 (defun make-string-set (strings &key case-fold (utf8 t))
   "A set of STRINGS, if there are too many for the prefilter and all can be in
@@ -344,41 +418,6 @@ one; otherwise nil."
 
 ;;; Searching
 
-(defun %sparse-step (set offset class)
-  "The transition from OFFSET, which has no row, on CLASS."
-  (declare (type string-set set)
-           (type set-index offset)
-           (type (unsigned-byte 8) class))
-  (let ((end (set-dense-end set))
-        (state (%number set offset)))
-    (declare (type set-index state))
-    (loop
-      (let ((child (%child-of (set-start set) (set-edges set) state class)))
-        (when (plusp child)
-          (return (%entry set child))))
-      (let ((next (aref (set-fail set) state)))
-        (declare (type set-index next))
-        (when (< next end)
-          (return (aref (set-dense set) (+ next class))))
-        (setf state (%number set next))))))
-
-(defun %past-rows (set sap at end entry)
-  "Go on from ENTRY, got by the byte at AT and not a state with a row, until
-there is such a state again.  Return where that byte is and the transition: one
-with +SET-ACCEPT+, or the state with a row, or any if END is reached."
-  (declare (type string-set set)
-           (type sb-sys:system-area-pointer sap)
-           (type fixnum at end)
-           (type set-entry entry))
-  (let ((classes (set-classes set))
-        (dense-end (set-dense-end set)))
-    (loop
-      (when (or (>= entry +set-accept+) (< entry dense-end) (>= (1+ at) end))
-        (return (values at entry)))
-      (incf at)
-      (setf entry (%sparse-step
-                   set entry (aref classes (sb-sys:sap-ref-8 sap at)))))))
-
 (defun %run-rows (set sap at end state)
   "Go on from STATE, which has a row, while the states have one.  Return the
 place and transition that leave the rows, or END and the state there."
@@ -388,16 +427,70 @@ place and transition that leave the rows, or END and the state there."
            (type set-entry state))
   ;; no calls here, so that all of it stays in registers
   (let ((classes (set-classes set))
-        (dense (set-dense set))
-        (dense-end (set-dense-end set)))
+        (table (set-table set))
+        (rows-end (set-rows-end set)))
     (loop while (< at end)
-          do (setf state (aref dense (+ state
+          do (setf state (aref table (+ state
                                         (aref classes
                                               (sb-sys:sap-ref-8 sap at)))))
-             (when (>= state dense-end)
+             (when (>= state rows-end)
                (return))
              (incf at))
     (values at state)))
+
+(declaim (inline %listed))
+(defun %listed (table state class)
+  "The transition of STATE, which has no row, to its child on CLASS, or nil."
+  (declare (type set-vector table)
+           (type set-index state)
+           (type (unsigned-byte 8) class))
+  (let* ((kids (logand (aref table state) 511))
+         (words (ash (+ kids 3) -2)))
+    (declare (type set-index words))
+    (dotimes (i words nil)
+      (let ((word (aref table (+ state 2 i))))
+        (dotimes (k 4)
+          (when (= (ldb (byte 8 (* 8 k)) word) class)
+            (return-from %listed
+              (aref table (+ state 2 words (* 4 i) k)))))))))
+
+(defun %list-step (set state class)
+  "The transition from STATE, which has no row, on CLASS."
+  (declare (type string-set set)
+           (type set-index state)
+           (type (unsigned-byte 8) class))
+  (let ((table (set-table set))
+        (rows-end (set-rows-end set)))
+    (loop
+      (let ((entry (%listed table state class)))
+        (when entry
+          (return entry)))
+      (let ((next (aref table (1+ state))))
+        (when (= next +set-dead+)
+          (return next))
+        (when (< next rows-end)
+          (return (aref table (+ next class))))
+        (setf state next)))))
+
+(defun %advance (set sap at end state)
+  "Read on from AT in STATE until a transition accepts or is dead.  Return
+where that is and the transition, or END and anything."
+  (declare (type string-set set)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum at end)
+           (type set-entry state))
+  (loop while (< at end)
+        do (if (< state (set-rows-end set))
+               (multiple-value-setq (at state)
+                 (%run-rows set sap at end state))
+               (setf state (%list-step
+                            set state (aref (set-classes set)
+                                            (sb-sys:sap-ref-8 sap at)))))
+           (when (< at end)
+             (when (>= state +set-dead+)
+               (return))
+             (incf at)))
+  (values at state))
 
 (defun string-set-search (set sap start end)
   "Where the first string of SET to end in SAP[START..END) has its last byte,
@@ -405,19 +498,43 @@ or END if there is none."
   (declare (type string-set set)
            (type sb-sys:system-area-pointer sap)
            (type fixnum start end))
-  (let ((state 0)
-        (at start))
-    (declare (type set-entry state)
-             (type fixnum at))
+  ;; nothing is dead before a match
+  (values (%advance set sap start end 0)))
+
+(declaim (inline %length-at))
+(defun %length-at (set state)
+  "The length of the match that ends at STATE."
+  (declare (type string-set set)
+           (type set-index state))
+  (let ((table (set-table set)))
+    (the set-index
+         ;; a row holds it after its transitions, and one bit lower
+         (if (< state (set-rows-end set))
+             (ash (aref table (+ state (set-width set))) -8)
+             (ash (aref table state) -9)))))
+
+(defun string-set-next (set sap from end)
+  "Where the leftmost string of SET in SAP[FROM..END) begins, and the longest
+there ends; nil if there is none."
+  (declare (type string-set set)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum from end))
+  (let ((at from)
+        (state 0)
+        (begins -1)
+        (ends -1))
+    (declare (type fixnum at begins ends)
+             (type set-entry state))
     (loop
-      (multiple-value-setq (at state) (%run-rows set sap at end state))
-      (when (>= at end)
-        (return end))
-      ;; a match, or a state without a row
-      (multiple-value-setq (at state) (%past-rows set sap at end state))
-      (when (>= state +set-accept+)
-        (return at))
-      (incf at))))
+      (multiple-value-setq (at state) (%advance set sap at end state))
+      (when (or (>= at end) (= state +set-dead+))
+        (return))
+      (setf state (logand state +set-dead+))
+      (setf ends (1+ at)
+            begins (- ends (%length-at set state)))
+      (incf at))
+    (unless (< begins 0)
+      (values begins ends))))
 
 (defun string-set-match (set sap at limit)
   "Where the longest string of SET that begins at AT and ends by LIMIT ends,
@@ -438,20 +555,5 @@ or -1."
              (when (= (sbit (set-ends set) state) 1)
                (setf found (1+ i))))
     found))
-
-(defun string-set-next (set sap from end)
-  "Where the leftmost string of SET in SAP[FROM..END) begins, and the longest
-there ends; nil if there is none."
-  (declare (type string-set set)
-           (type sb-sys:system-area-pointer sap)
-           (type fixnum from end))
-  (let ((last (string-set-search set sap from end)))
-    (when (< last end)
-      ;; one that begins earlier ends later, but is no longer than the longest
-      (loop for at of-type fixnum
-              from (max from (- (1+ last) (set-longest set))) to last
-            for to = (string-set-match set sap at end)
-            unless (< to 0)
-              do (return (values at to))))))
 
 ;;; regex-set.cl ends here
