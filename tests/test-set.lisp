@@ -20,6 +20,11 @@
   (:use :cl :cons-rg))
 (in-package :test-set)
 
+(defparameter *bytes*
+  (coerce (loop for code below 256 unless (= code 10) collect (code-char code))
+          'string)
+  "Every byte a string of a set may hold, as characters.")
+
 (defun random-string (alphabet low high)
   "LOW to HIGH characters of ALPHABET."
   (let ((string (make-string (+ low (random (1+ (- high low)))))))
@@ -61,6 +66,12 @@
         unless (< end 0)
           do (return (list at end))))
 
+(defun scanner-differs-p (set sap from end match)
+  "True if SET has a scanner and it does not find where MATCH begins."
+  (and (cons-rg::set-fat set)
+       (/= (cons-rg::fat-teddy-find (cons-rg::set-fat set) sap from end)
+           (if match (first match) end))))
+
 (defun check (set strings text case-fold)
   "The number of places where SET and the plain search of TEXT differ."
   (let* ((octets (map '(simple-array (unsigned-byte 8) (*)) #'char-code text))
@@ -74,6 +85,8 @@
           (let ((found (string-set-search set sap from end))
                 (last (first-end strings text from))
                 (match (leftmost strings text from)))
+            (when (scanner-differs-p set sap from end match)
+              (incf wrong))
             (unless (or (= found last)
                         (and match (<= (first match) found last)))
               (incf wrong)))
@@ -92,20 +105,48 @@
   (let ((wrong 0)
         (sets 0))
     (dotimes (round rounds)
-      (let* ((alphabet (svref #("ab" "abc" "abcAB " "abcdefghij") (random 4)))
-             ;; the scanner takes strings of two bytes and more
-             (shortest (1+ (random 3)))
+      (let* ((alphabet (svref (vector "ab" "abc" "abcAB " "abcdefghij"
+                                      "@AZ[`az{" *bytes*)
+                              (random 6)))
+             ;; Teddy takes strings of two bytes and more, up to a number
+             (shortest (1+ (random 6)))
              (case-fold (zerop (random 4)))
-             (strings (loop repeat (+ 17 (random 80))
+             (strings (loop repeat (+ 17 (random 130))
                             collect (random-string alphabet shortest
-                                                   (+ 3 (random 7)))))
-             (set (make-string-set strings :case-fold case-fold)))
+                                                   (+ shortest 2 (random 7)))))
+             ;; a character is a byte, but ASCII alone folds
+             (case-fold (and case-fold (not (eq alphabet *bytes*))))
+             (set (make-string-set strings :case-fold case-fold :utf8 nil)))
         (when set
           (incf sets)
           (dotimes (i 4)
             (let ((text (random-string alphabet 0 300)))
               (incf wrong (check set strings text case-fold)))))))
     (values sets wrong)))
+
+(defun utf8-bytes (string)
+  "STRING as UTF-8, a character for each byte."
+  (map 'string #'code-char
+       (sb-ext:string-to-octets string :external-format :utf-8)))
+
+(defun run-chosen ()
+  "Search for strings that overlap, and for some beyond ASCII."
+  (let ((fillers (loop for i from 10 below 27 collect (format nil "Q~d" i)))
+        (wrong 0))
+    (loop for (strings text)
+            in '((("ab" "abcd" "bcde") "abcde")
+                 (("a" "abcdefghi" "hz" "abcdefgh") "abcdefghz")
+                 (("abcd" "b" "ce") "abce")
+                 (("é" "éé" "aé" "€x" "𝔸b") "aaééé€x𝔸bé"))
+          for all = (append strings fillers)
+          for set = (make-string-set all)
+          do (incf wrong (check set (mapcar #'utf8-bytes all)
+                                (utf8-bytes text) nil)))
+    ;; all the bytes at once, which takes every class
+    (let* ((strings (loop for c across *bytes* collect (string c)))
+           (set (make-string-set strings :utf8 nil)))
+      (incf wrong (check set strings (random-string *bytes* 300 300) nil)))
+    wrong))
 
 (setf *random-state* (sb-ext:seed-random-state 7))
 (let ((failed nil))
@@ -116,5 +157,9 @@
         (format t "row limit ~d: ~d sets, ~d wrong answers~%" limit sets wrong)
         (unless (and (plusp sets) (zerop wrong))
           (setf failed t)))))
+  (let ((wrong (run-chosen)))
+    (format t "chosen sets: ~d wrong answers~%" wrong)
+    (unless (zerop wrong)
+      (setf failed t)))
   (when failed
     (sb-ext:exit :code 1)))
