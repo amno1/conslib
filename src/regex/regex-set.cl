@@ -370,6 +370,17 @@ numbered anew so that the children of each state follow one another."
           do (setf (aref table (+ row (aref (links-edges links) child)))
                    (%entry layout child)))))
 
+(declaim (inline %packed-classes))
+(defun %packed-classes (edges at last)
+  "The classes in EDGES from AT, four to a word, with LAST for any after it."
+  (declare (type set-octets edges)
+           (type set-index at last))
+  (let ((word 0))
+    (declare (type (unsigned-byte 32) word))
+    (dotimes (i 4 word)
+      (setf word (logior word (ash (aref edges (min (+ at i) last))
+                                   (* 8 i)))))))
+
 (defun %write-list (layout table state)
   "Write STATE, which has no row, in TABLE."
   (declare (type set-layout layout)
@@ -389,9 +400,10 @@ numbered anew so that the children of each state follow one another."
               +set-dead+
               (aref (layout-offsets layout) fail)))
     ;; the last class fills the last word
-    (dotimes (i (* 4 words))
-      (setf (ldb (byte 8 (* 8 (mod i 4))) (aref table (+ at 2 (floor i 4))))
-            (aref (links-edges links) (+ first (min i (1- kids))))))
+    (dotimes (i words)
+      (setf (aref table (+ at 2 i))
+            (%packed-classes (links-edges links) (+ first (* 4 i))
+                             (+ first kids -1))))
     (dotimes (i kids)
       (setf (aref table (+ at 2 words i)) (%entry layout (+ first i))))))
 
@@ -426,7 +438,10 @@ number 0 is for the others, and no string holds a newline."
           (return-from %first-bytes nil))
         (setf bits (logior bits (ash 1 byte)))
         (when (and case-fold (<= 97 byte 122))
-          (setf bits (logior bits (ash 1 (- byte 32)))))))
+          (setf bits (logior bits (ash 1 (- byte 32))))))
+      ;; no prefilter looks for more than four bytes, in one case or two
+      (when (> (logcount bits) (if case-fold 8 4))
+        (return-from %first-bytes nil)))
     (let ((found (set-prefilter bits nil case-fold)))
       (and (member (pf-kind found) '(:byte :bytes2 :bytes4))
            found))))
