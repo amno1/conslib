@@ -136,51 +136,28 @@ number of extra words of an opcode."
     ("ascii"  . 12)
     ("word"   . 16)))
 
-;;; Beyond ASCII the classes are those of the C library, as in GNU programs.
-;;; They are asked of a UTF-8 locale of our own, whatever the process has set.
+;;; Beyond ASCII the classes are those of GNU programs, from the tables of
+;;; regex-tables.cl.
 
-(defconstant +libc-classes+ 12
-  "The classes numbered below this are known to the C library.")
+(defconstant +table-classes+ 12
+  "The classes numbered below this have tables.")
 
-(sb-ext:defglobal **ctype** nil
-  "The locale and its class handles, by class number, once asked for.")
-
-(defun %forget-ctype ()
-  ;; the locale is memory of this process, which a saved core does not keep
-  (setf **ctype** nil))
-(pushnew '%forget-ctype sb-ext:*save-hooks*)
-
-(defun %make-ctype ()
-  (let ((locale (sb-alien:alien-funcall
-                 (sb-alien:extern-alien
-                  "newlocale" (function sb-alien:unsigned-long sb-alien:int
-                                        sb-alien:c-string sb-alien:unsigned-long))
-                 1 "C.UTF-8" 0)))  ; LC_CTYPE_MASK
-    (when (zerop locale)
-      (error "the C.UTF-8 locale is missing"))
-    (cons locale
-          (map 'simple-vector
-               (lambda (name)
-                 (sb-alien:alien-funcall
-                  (sb-alien:extern-alien
-                   "wctype_l" (function sb-alien:unsigned-long
-                                        sb-alien:c-string sb-alien:unsigned-long))
-                  name locale))
-               #("alnum" "alpha" "blank" "cntrl" "digit" "graph" "lower"
-                 "print" "punct" "space" "upper" "xdigit")))))
-
-(defun libc-class-p (code class)
-  "True if the character CODE is in CLASS, a number below +LIBC-CLASSES+."
+(defun wide-class-p (code class)
+  "True if the character CODE, not ASCII, is in CLASS."
   (declare (type (unsigned-byte 21) code)
            (type (integer 0 11) class))
-  (let ((ctype (or **ctype** (setf **ctype** (%make-ctype)))))
-    (/= 0 (sb-alien:alien-funcall
-           (sb-alien:extern-alien
-            "iswctype_l" (function sb-alien:int sb-alien:unsigned-int
-                                   sb-alien:unsigned-long sb-alien:unsigned-long))
-           code
-           (svref (the simple-vector (cdr ctype)) class)
-           (the (unsigned-byte 64) (car ctype))))))
+  (let* ((bounds (svref **class-bounds** class))
+         (low 0)
+         (high (length bounds)))
+    (declare (type (simple-array (unsigned-byte 32) (*)) bounds)
+             (type fixnum low high))
+    ;; LOW ends as the number of bounds at or below CODE
+    (loop while (< low high)
+          do (let ((middle (ash (+ low high) -1)))
+               (if (<= (aref bounds middle) code)
+                   (setf low (1+ middle))
+                   (setf high middle))))
+    (oddp low)))
 
 (declaim (inline word-code-p space-code-p))
 
@@ -192,14 +169,14 @@ number of extra words of an opcode."
           (<= 65 code 90)
           (= code 95)
           (<= 97 code 122))
-      (and utf8-p (libc-class-p code 0))))  ; alnum
+      (and utf8-p (wide-class-p code 0))))  ; alnum
 
 (defun space-code-p (code &optional (utf8-p t))
   "Return true if character CODE is whitespace."
   (declare (type fixnum code))
   (if (< code 128)
       (or (= code 32) (<= 9 code 13))
-      (and utf8-p (libc-class-p code 9))))  ; space
+      (and utf8-p (wide-class-p code 9))))  ; space
 
 (defun char-class-p (code class &optional (utf8-p t))
   "Return true if CODE belongs to character CLASS (numbered as in *CHAR-CLASS-NAMES*)."
@@ -208,8 +185,8 @@ number of extra words of an opcode."
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (when (< code 0)
     (return-from char-class-p nil))
-  (when (and utf8-p (> code 127) (< class +libc-classes+))
-    (return-from char-class-p (libc-class-p code class)))
+  (when (and utf8-p (> code 127) (< class +table-classes+))
+    (return-from char-class-p (wide-class-p code class)))
   (let ((ch (code-char code))
         (rep (if utf8-p :unicode :ascii)))
     (unless ch

@@ -37,6 +37,7 @@
                 :serial t
                 :components ((src "packages")
                              (src "base")
+                             (src "regex-tables")
                              (src "regex")
                              (src "regex-parse")
                              (src "regex-compile")
