@@ -742,6 +742,7 @@ Returns the exclusive match end position, or -1."
                    do (incf pc (1+ (svref *re-opcode-extras* op))))))
     (equal ops (list +re-exactn+ +re-succeed+))))
 
+(declaim (inline required-string-p))
 (defun required-string-p (regexp)
   "True if REGEXP has a string, or one of several, that every match has."
   (declare (type compiled-regexp regexp))

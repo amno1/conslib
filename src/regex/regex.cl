@@ -86,6 +86,7 @@ number of extra words of an opcode."
 (defconstant +swhitespace+ 0)
 (defconstant +sword+ 2)
 
+(declaim (inline syntax-spec-code))
 (defun syntax-spec-code (letter)
   (case letter
     ((#\- #\Space) +swhitespace+)

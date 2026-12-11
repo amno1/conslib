@@ -162,6 +162,7 @@ WANTED is nil, then NEXT."
                    (> most 1)
                    (%repeatingp (second node)))))))
 
+(declaim (inline regexp-repeats-p))
 (defun regexp-repeats-p (regexp)
   "True if REGEXP may repeat something more than once."
   (declare (type compiled-regexp regexp))
@@ -183,6 +184,7 @@ WANTED is nil, then NEXT."
                  (eq (second node) (if (eq edge :bol) :bos :eos))))
     (:empty t)))
 
+(declaim (inline regexp-every-line-p))
 (defun regexp-every-line-p (regexp)
   "True if REGEXP matches in every line there is."
   (declare (type compiled-regexp regexp))
@@ -190,6 +192,7 @@ WANTED is nil, then NEXT."
     (or (%empty-at-p ast :bol)
         (%empty-at-p ast :eol))))
 
+(declaim (inline regexp-empty-line-p))
 (defun regexp-empty-line-p (regexp)
   "True if REGEXP is ^$, which matches the empty lines and no others."
   (declare (type compiled-regexp regexp))

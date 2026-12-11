@@ -82,6 +82,7 @@
                 (flatten-node (third node))))
     (t (list node))))
 
+(declaim (inline ast-flat-items))
 (defun ast-flat-items (ast)
   (unless (alternativep ast)
     (flatten-node ast)))
@@ -455,6 +456,7 @@ disjoint from CS (e.g. [a-z]+=[0-9]+). Returns a :lead-cs-literal prefilter or N
         (re-fastmap-non-ascii regexp) (and others t)
         (re-can-be-null regexp) (and nullable t)))
 
+(declaim (inline required-prefilter))
 (defun required-prefilter (regexp)
   "Return a prefilter for a string that every match of REGEXP has, or nil.
 

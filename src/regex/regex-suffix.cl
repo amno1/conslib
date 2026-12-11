@@ -90,6 +90,7 @@ one thread."
                           :dfa dfa
                           :shortest (%shortest (re-ast regexp))))))
 
+(declaim (inline fork-suffix-check))
 (defun fork-suffix-check (check)
   "A check like CHECK for another thread, with the states it has made."
   (declare (type suffix-check check))

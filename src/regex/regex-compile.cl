@@ -113,6 +113,7 @@
            (charset-in-classes-p mask code utf8-p))
           (t nil))))
 
+(declaim (inline charset-member))
 (defun charset-member (charset code &optional (utf8-p t))
   "Return :YES or :NO for whether CHARSET matches CODE."
   (let ((held (charset-holds charset code utf8-p)))
@@ -130,6 +131,7 @@
                                  :initial-contents (list code code)))))
     charset))
 
+(declaim (inline charset-only-bits-p))
 (defun charset-only-bits-p (charset)
   "Return true if CHARSET lists only ASCII characters and no non-ASCII ranges/classes."
   (and (zerop (length (cs-ranges charset)))
@@ -322,6 +324,7 @@
                  loop-beg next-beg
                  loop-end next-end))))))
 
+(declaim (inline forall-firstchar))
 (defun forall-firstchar (insns start function)
   (walk-firstchars insns function start -1 (1+ (length insns))))
 
@@ -355,17 +358,20 @@
   (and (eql (body-op body) op)
        (= (body-a body) class)))
 
+(declaim (inline excludes-char-p))
 (defun excludes-char-p (body code)
   (cond ((body-char body) (/= code (body-char body)))
         ((body-set body) (eq (charset-member (body-set body) code) :no))
         ((eql (body-op body) +re-anychar+) (= code 10))
         (t nil)))
 
+(declaim (inline excludes-charset-p))
 (defun excludes-charset-p (body following)
   (cond ((body-char body) (eq (charset-member following (body-char body)) :no))
         ((body-set body) (charsets-exclusive-p (body-set body) following))
         (t nil)))
 
+(declaim (inline excludes-word-edge-p))
 (defun excludes-word-edge-p (body op)
   (cond ((eql op +re-wordbeg+)
          (syntax-body-p body +re-notsyntaxspec+ +sword+))

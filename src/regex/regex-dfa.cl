@@ -198,6 +198,7 @@ The second value is true if the match state is reached."
       (%add-row dfa :high start)
       (%add-row dfa :other '()))))
 
+(declaim (inline %byte-context))
 (defun %byte-context (byte)
   (declare (type (unsigned-byte 8) byte))
   (cond ((= byte 10) :newline)
@@ -236,6 +237,7 @@ The second value is true if the match state is reached."
                        (states (%add-row dfa after states))
                        (t (%dead-entry dfa)))))))))
 
+(declaim (inline %fullp))
 (defun %fullp (dfa)
   "True if the table of DFA may have no room for another state."
   (declare (type line-dfa dfa))
