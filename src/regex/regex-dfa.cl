@@ -272,6 +272,39 @@ had to be cleared so often that the DFA is not worth it."
     (setf (aref (dfa-table dfa) (+ entry -2 column))
           (%next-entry dfa entry byte))))
 
+;;; A DFA for another thread
+
+(defconstant +dfa-fork-rows+ 4096
+  "The most states that are worth copying for another thread.")
+
+(defun fork-line-dfa (dfa)
+  "A DFA of the regexp of DFA, for another thread.  It begins with the states
+DFA has made, unless there are so many that they are unlikely to come again."
+  (declare (type line-dfa dfa))
+  (let* ((count (length (dfa-rows dfa)))
+         (copy (%make-line-dfa
+                :nfa (dfa-nfa dfa)
+                :start (dfa-start dfa)
+                :exact (dfa-exact dfa)
+                :classes (dfa-classes dfa)
+                :width (dfa-width dfa)
+                :limit (dfa-limit dfa))))
+    (cond ((> count +dfa-fork-rows+)
+           (setf (dfa-table copy)
+                 (make-array (min (dfa-limit dfa) +dfa-first-size+)
+                             :element-type '(unsigned-byte 32)
+                             :initial-element +dfa-unknown+))
+           (%clear-states copy))
+          (t
+           (setf (dfa-table copy) (copy-seq (dfa-table dfa))
+                 (dfa-rows copy) (make-array (max 64 count) :adjustable t
+                                                            :fill-pointer count))
+           (replace (dfa-rows copy) (dfa-rows dfa))
+           (maphash (lambda (key entry)
+                      (setf (gethash key (dfa-numbers copy)) entry))
+                    (dfa-numbers dfa))))
+    copy))
+
 ;;; Search
 
 (defun %run-dfa (dfa sap start end &optional (entry 2))

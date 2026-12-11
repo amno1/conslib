@@ -71,6 +71,12 @@ one thread."
     (when dfa
       (%make-suffix-check :literal literal :dfa dfa))))
 
+(defun fork-suffix-check (check)
+  "A check like CHECK for another thread, with the states it has made."
+  (declare (type suffix-check check))
+  (%make-suffix-check :literal (sc-literal check)
+                      :dfa (fork-line-dfa (sc-dfa check))))
+
 (defun %byte-before-context (sap at end)
   "The row of the state in which reading back from AT begins."
   (declare (type sb-sys:system-area-pointer sap)
