@@ -383,7 +383,10 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
 (defun read-interval (parser)
   (multiple-value-bind (lower code) (read-interval-count parser -1)
     (when (< lower 0)
-      (re-error "Invalid content of \\{\\}"))
+      ;; {,n} is {0,n}, as GNU has it, but {} is nothing
+      (unless (= code 44)
+        (re-error "Invalid content of \\{\\}"))
+      (setf lower 0))
     (let ((upper lower))
       (when (= code 44)                                 ; ,
         (multiple-value-setq (upper code) (read-interval-count parser -1)))
