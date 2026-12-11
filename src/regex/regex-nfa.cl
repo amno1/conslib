@@ -119,7 +119,11 @@ character that is not ASCII."
                  do (setf next (%bytes nfa byte byte next))
                  finally (return next)))))
 
+(defconstant +ascii-classes+ (logior (ash 1 4) (ash 1 11))
+  "The classes digit and xdigit, which hold ASCII characters only.")
+
 (defun %set (nfa charset next)
+
   "States that take a character of CHARSET, then NEXT."
   (declare (type re-charset charset))
   (%character nfa
@@ -131,7 +135,7 @@ character that is not ASCII."
                     :yes))
               (or (cs-negated charset)
                   (plusp (length (cs-ranges charset)))
-                  (plusp (cs-class-mask charset))
+                  (logtest (cs-class-mask charset) (lognot +ascii-classes+))
                   (nfa-case-fold nfa))
               next))
 

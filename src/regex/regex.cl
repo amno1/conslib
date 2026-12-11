@@ -136,7 +136,54 @@ number of extra words of an opcode."
     ("ascii"  . 12)
     ("word"   . 16)))
 
+;;; Beyond ASCII the classes are those of the C library, as in GNU programs.
+;;; They are asked of a UTF-8 locale of our own, whatever the process has set.
+
+(defconstant +libc-classes+ 12
+  "The classes numbered below this are known to the C library.")
+
+(sb-ext:defglobal **ctype** nil
+  "The locale and its class handles, by class number, once asked for.")
+
+(defun %forget-ctype ()
+  ;; the locale is memory of this process, which a saved core does not keep
+  (setf **ctype** nil))
+(pushnew '%forget-ctype sb-ext:*save-hooks*)
+
+(defun %make-ctype ()
+  (let ((locale (sb-alien:alien-funcall
+                 (sb-alien:extern-alien
+                  "newlocale" (function sb-alien:unsigned-long sb-alien:int
+                                        sb-alien:c-string sb-alien:unsigned-long))
+                 1 "C.UTF-8" 0)))  ; LC_CTYPE_MASK
+    (when (zerop locale)
+      (error "the C.UTF-8 locale is missing"))
+    (cons locale
+          (map 'simple-vector
+               (lambda (name)
+                 (sb-alien:alien-funcall
+                  (sb-alien:extern-alien
+                   "wctype_l" (function sb-alien:unsigned-long
+                                        sb-alien:c-string sb-alien:unsigned-long))
+                  name locale))
+               #("alnum" "alpha" "blank" "cntrl" "digit" "graph" "lower"
+                 "print" "punct" "space" "upper" "xdigit")))))
+
+(defun libc-class-p (code class)
+  "True if the character CODE is in CLASS, a number below +LIBC-CLASSES+."
+  (declare (type (unsigned-byte 21) code)
+           (type (integer 0 11) class))
+  (let ((ctype (or **ctype** (setf **ctype** (%make-ctype)))))
+    (/= 0 (sb-alien:alien-funcall
+           (sb-alien:extern-alien
+            "iswctype_l" (function sb-alien:int sb-alien:unsigned-int
+                                   sb-alien:unsigned-long sb-alien:unsigned-long))
+           code
+           (svref (the simple-vector (cdr ctype)) class)
+           (the (unsigned-byte 64) (car ctype))))))
+
 (declaim (inline word-code-p space-code-p))
+
 (defun word-code-p (code &optional (utf8-p t))
   "Return true if character CODE is a word constituent (alnum or _)."
   (declare (type fixnum code))
@@ -145,18 +192,14 @@ number of extra words of an opcode."
           (<= 65 code 90)
           (= code 95)
           (<= 97 code 122))
-      (when utf8-p
-        (let ((ch (code-char code)))
-          (and ch (word-char-p ch :unicode))))))
+      (and utf8-p (libc-class-p code 0))))  ; alnum
 
 (defun space-code-p (code &optional (utf8-p t))
   "Return true if character CODE is whitespace."
   (declare (type fixnum code))
   (if (< code 128)
       (or (= code 32) (<= 9 code 13))
-      (when (and utf8-p (/= code #x00a0))
-        (let ((ch (code-char code)))
-          (and ch (whitespace-char-p ch :unicode))))))
+      (and utf8-p (libc-class-p code 9))))  ; space
 
 (defun char-class-p (code class &optional (utf8-p t))
   "Return true if CODE belongs to character CLASS (numbered as in *CHAR-CLASS-NAMES*)."
@@ -165,6 +208,8 @@ number of extra words of an opcode."
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (when (< code 0)
     (return-from char-class-p nil))
+  (when (and utf8-p (> code 127) (< class +libc-classes+))
+    (return-from char-class-p (libc-class-p code class)))
   (let ((ch (code-char code))
         (rep (if utf8-p :unicode :ascii)))
     (unless ch
@@ -179,11 +224,14 @@ number of extra words of an opcode."
       (6  (lowercase-char-p ch rep))
       (7  (printing-char-p ch rep))
       (8  (punctuation-char-p ch rep))
-      (9  (and (/= code #x00a0) (whitespace-char-p ch rep)))
+      (9  (whitespace-char-p ch rep))
       (10 (uppercase-char-p ch rep))
       (11 (hex-digit-char-p ch))
       (12 (ascii-char-p ch))
-      (16 (word-char-p ch rep))
+      (16 (if (and utf8-p (> code 127))
+              (word-code-p code utf8-p)
+              (word-char-p ch rep)))
+
       (t nil))))
 
 ;;; Static 128-byte ASCII case-folding table
