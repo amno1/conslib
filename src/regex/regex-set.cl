@@ -65,6 +65,8 @@
   (width 1 :type (integer 1 256))
   ;; for a few dozen strings, which are found faster without the table
   (fat nil :type (or null fat-teddy))
+  ;; the bytes the strings begin with, if they are few enough to look for
+  (first nil :type (or null re-prefilter))
   ;; the tree of the strings, for matching at one place
   (start nil :type set-vector)
   (edges nil :type set-octets)
@@ -362,10 +364,28 @@ number 0 is for the others, and no string holds a newline."
             do (setf (aref classes upper) (aref classes (+ upper 32)))))
     (values classes count)))
 
-(defun %write-set (layout classes fat)
-  "The set that LAYOUT lays out, with the scanner FAT if there is one."
+(defun %first-bytes (strings case-fold)
+  "A prefilter for the first bytes of STRINGS, if at most four, or nil."
+  (declare (type list strings)
+           ;; a set of bytes is an integer of 128 bits
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((bits 0))
+    (declare (type (unsigned-byte 128) bits))
+    (dolist (string strings)
+      (let ((byte (aref (the ub8-vector string) 0)))
+        (when (>= byte 128)
+          (return-from %first-bytes nil))
+        (setf bits (logior bits (ash 1 byte)))
+        (when (and case-fold (<= 97 byte 122))
+          (setf bits (logior bits (ash 1 (- byte 32)))))))
+    (let ((found (set-prefilter bits nil case-fold)))
+      (and (member (pf-kind found) '(:byte :bytes2 :bytes4))
+           found))))
+
+(defun %write-set (layout classes strings case-fold)
+  "The set that LAYOUT lays out, which is that of STRINGS."
   (declare (type set-layout layout)
-           (type (or null fat-teddy) fat)
+           (type list strings)
            (type (simple-array (unsigned-byte 8) (256)) classes))
   (let* ((links (layout-links layout))
          (table (%words (layout-size layout)))
@@ -374,7 +394,10 @@ number 0 is for the others, and no string holds a newline."
       (if (< state rows)
           (%write-row layout table state)
           (%write-list layout table state)))
-    (%make-set :classes classes :table table :fat fat :width (layout-width layout)
+    (%make-set :classes classes :table table
+               :fat (make-fat-teddy strings case-fold)
+               :first (%first-bytes strings case-fold)
+               :width (layout-width layout)
                ;; each row is a length and WIDTH transitions
                :rows-end (* rows (1+ (layout-width layout)))
                :start (links-start links) :edges (links-edges links)
@@ -392,8 +415,7 @@ number 0 is for the others, and no string holds a newline."
         (let ((layout (%lay-out (%link (%make-tree strings classes size))
                                 width)))
           (when layout
-            (%write-set layout classes
-                        (make-fat-teddy strings case-fold))))))))
+            (%write-set layout classes strings case-fold)))))))
 
 (defun make-string-set (strings &key case-fold (utf8 t))
   "A set of STRINGS, if there are too many for the prefilter and all can be in
@@ -496,16 +518,51 @@ where that is and the transition, or END and anything."
              (incf at)))
   (values at state))
 
+(declaim (inline %step))
+(defun %step (set state class)
+  "The transition from STATE on CLASS."
+  (declare (type string-set set)
+           (type set-index state)
+           (type (unsigned-byte 8) class))
+  (if (< state (set-rows-end set))
+      (aref (set-table set) (+ state class))
+      (%list-step set state class)))
+
+(defun %first-search (set sap start end)
+  "STRING-SET-SEARCH, skipping from the root to a byte a string begins with."
+  (declare (type string-set set)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum start end))
+  (let ((kind (pf-kind (set-first set)))
+        (bytes (pf-lit (set-first set)))
+        (at start)
+        (state 0))
+    (declare (type fixnum at)
+             (type set-entry state))
+    (loop while (< at end)
+          do (when (zerop state)
+               (setf at (run-sap-byte-prefilter kind bytes sap at end t))
+               (when (< at 0)
+                 (return-from %first-search end)))
+             (setf state (%step set state (aref (set-classes set)
+                                                (sb-sys:sap-ref-8 sap at))))
+             (when (>= state +set-accept+)
+               (return-from %first-search at))
+             (incf at))
+    end))
+
 (defun string-set-search (set sap start end)
   "Where a byte of an early string of SET in SAP[START..END) is: no string ends
 before it begins.  END if there is none."
   (declare (type string-set set)
            (type sb-sys:system-area-pointer sap)
            (type fixnum start end))
-  (if (set-fat set)
-      (fat-teddy-find (set-fat set) sap start end)
-      ;; nothing is dead before a match
-      (values (%advance set sap start end 0))))
+  (cond ((set-fat set)
+         (fat-teddy-find (set-fat set) sap start end))
+        ((set-first set)
+         (%first-search set sap start end))
+        ;; nothing is dead before a match
+        (t (values (%advance set sap start end 0)))))
 
 (declaim (inline %length-at))
 (defun %length-at (set state)

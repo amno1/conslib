@@ -148,6 +148,42 @@
       (incf wrong (check set strings (random-string *bytes* 300 300) nil)))
     wrong))
 
+(defun long-text (strings)
+  "A long text with beginnings of STRINGS all over and a few whole ones."
+  (let ((text (make-string (+ 800 (random 20000)) :initial-element #\.)))
+    (loop for at from (random 20) below (length text) by (+ 1 (random 40))
+          for string = (nth (random (length strings)) strings)
+          do (replace text string :start1 at
+                                  :end2 (random (length string))))
+    (dotimes (i (random 3) text)
+      (replace text (nth (random (length strings)) strings)
+               :start1 (random (length text))))))
+
+(defun run-long (rounds)
+  "Search long texts, as they are read in windows and lanes."
+  (let ((wrong 0))
+    (dotimes (round rounds wrong)
+      (let* (;; few first bytes, or many
+             (head (if (zerop (random 3)) "Z" ""))
+             (strings (loop repeat (+ 130 (random 100))
+                            collect (concatenate
+                                     'string head
+                                     (random-string "abcdefghij" 3 12))))
+             (set (make-string-set strings :utf8 nil))
+             (text (long-text strings))
+             (octets (map '(simple-array (unsigned-byte 8) (*))
+                          #'char-code text))
+             (end (length text)))
+        (sb-sys:with-pinned-objects (octets)
+          (loop for from in (list 0 (random end) (random end))
+                for match = (leftmost strings text from)
+                for found = (string-set-search
+                             set (sb-sys:vector-sap octets) from end)
+                unless (or (= found (first-end strings text from))
+                           (and match (<= (first match) found
+                                          (first-end strings text from))))
+                  do (incf wrong)))))))
+
 (setf *random-state* (sb-ext:seed-random-state 7))
 (let ((failed nil))
   ;; rows for all, for the first alone, and for some
@@ -157,6 +193,12 @@
         (format t "row limit ~d: ~d sets, ~d wrong answers~%" limit sets wrong)
         (unless (and (plusp sets) (zerop wrong))
           (setf failed t)))))
+  (dolist (limit (list (ash 1 18) 0 2000))
+    (let* ((cons-rg::*set-row-limit* limit)
+           (wrong (run-long 150)))
+      (format t "long texts, row limit ~d: ~d wrong answers~%" limit wrong)
+      (unless (zerop wrong)
+        (setf failed t))))
   (let ((wrong (run-chosen)))
     (format t "chosen sets: ~d wrong answers~%" wrong)
     (unless (zerop wrong)
