@@ -26,6 +26,10 @@
 (defconstant +fat-teddy-max+ 128
   "The most strings the sixteen buckets are used for.")
 
+(defconstant +fat-teddy-long+ 100
+  "The fewest strings of three bytes or more that the eight lanes of the
+automaton read faster than Fat Teddy does.")
+
 (defstruct (fat-teddy (:conc-name fat-) (:constructor %make-fat)
                       (:copier nil) (:predicate nil))
   "The tables that find the strings.  Threads may share them."
@@ -67,13 +71,15 @@
             (coerce (the list (svref by-first byte)) 'simple-vector)))))
 
 (defun make-fat-teddy (literals case-fold)
-  "A scanner for LITERALS, or nil if there are too many, or one is too short."
+  "A scanner for LITERALS, or nil if there are too many, or one is too short,
+or the automaton is faster for them."
   (declare (type list literals))
   (let ((count (length literals))
         (width (the fixnum (regex-simd-width 1)))
         (shortest (loop for literal in literals
                         minimize (length (the ub8-vector literal)))))
     (when (and (<= count +fat-teddy-max+)
+               (or (< count +fat-teddy-long+) (< shortest 3))
                (>= shortest 2)
                (plusp width))
       ;; those that begin alike share buckets, which then pass fewer places
