@@ -641,6 +641,7 @@ have rows.  Return the byte stopped at and true if STATES have read it."
            (type set-lanes states)
            (type set-index n length stride)
            (type fixnum from)
+           (sb-ext:unpin-nil)
            (optimize (speed 3) (safety 0)))
   ;; no calls here, so that all of it stays in registers
   (let ((classes (set-classes set))
