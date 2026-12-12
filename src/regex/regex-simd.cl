@@ -700,6 +700,53 @@ The option :reach is how far past a place the mask reads, less one vector."
              (incf i))
     n))
 
+(defun simd-count-empty-lines-sap (sap start end byte)
+  "Count the occurrences of BYTE in SAP[START..END), and those that end an
+empty line.  START begins a line.  Return the empty ones and all."
+  (declare (type sb-sys:system-area-pointer sap)
+           (type fixnum start end)
+           (type (unsigned-byte 8) byte)
+           (optimize (speed 3) (safety 0) (debug 0)))
+  (let ((i start)
+        (empty 0)
+        (all 0)
+        ;; the last place was a byte that ends a line
+        (prev 1))
+    (declare (type fixnum i empty all)
+             (type bit prev))
+    #.(let ((width (regex-simd-width 1)))
+        (when (plusp width)
+          `(let ((target (%broadcast-8 byte)))
+             (macrolet ((tally (offset)
+                          `(let ((mask (the (unsigned-byte ,',width)
+                                            (%mask-8= (%load-8 sap (+ i ,offset))
+                                                      target))))
+                             (incf all (fpopcount mask))
+                             (incf empty
+                                   (fpopcount
+                                    (logand mask
+                                            (logior (ldb (byte ,',width 0)
+                                                         (ash mask 1))
+                                                    prev))))
+                             (setf prev (ash mask ,',(- 1 width))))))
+               (loop while (<= (+ i ,(* 4 width)) end)
+                     do (tally 0)
+                        (tally ,width)
+                        (tally ,(* 2 width))
+                        (tally ,(* 3 width))
+                        (incf i ,(* 4 width)))
+               (loop while (<= (+ i ,width) end)
+                     do (tally 0)
+                        (incf i ,width))))))
+    (loop while (< i end)
+          do (cond ((/= (sb-sys:sap-ref-8 sap i) byte)
+                    (setf prev 0))
+                   (t (incf all)
+                      (incf empty prev)
+                      (setf prev 1)))
+             (incf i))
+    (values empty all)))
+
 (defun simd-find-nth-u8-sap-forward (sap start end byte target-count)
   "Find byte offset immediately after the TARGET-COUNT-th BYTE in SAP[START..END)
 using 4-way unrolled SIMD popcount scanning. Returns (VALUES OFFSET REMAINING)."

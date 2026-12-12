@@ -157,6 +157,7 @@
    #:simd-find-nth-u8-sap-forward
    #:simd-find-u8-sap-backward
    #:simd-find-u8-sap-forward
+   #:simd-count-empty-lines-sap
    #:simd-find-u8-ub8-forward
    #:simd-replace-u8-sap
    #:simd-translit-range-sap
