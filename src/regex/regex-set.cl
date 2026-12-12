@@ -39,7 +39,7 @@
 (defconstant +set-dead+ (1- (ash 1 31))
   "The transition that no match can come after.")
 
-(defconstant +set-lanes+ 8
+(defconstant +set-lanes+ 6
   "How many spans of a window are read side by side.")
 
 (defconstant +set-prefix+ 256
@@ -626,15 +626,15 @@ where that is and the transition, or END and anything."
       (aref (set-table set) (+ state class))
       (%list-step set state class)))
 
-;;; Eight lanes: eight parts of a window read side by side, so that the table
-;;; is waited for in eight places at once.  Each begins as many bytes early as
+;;; Six lanes: six parts of a window read side by side, so that the table
+;;; is waited for in six places at once.  Each begins as many bytes early as
 ;;; the longest string less one, from the root.
 
 (deftype set-lanes ()
   '(simple-array (unsigned-byte 32) (#.+set-lanes+)))
 
 (defun %dense-lanes (set sap states from stride n length)
-  "Read on in the eight lanes, from their Nth byte of LENGTH, while STATES all
+  "Read on in the six lanes, from their Nth byte of LENGTH, while STATES all
 have rows.  Return the byte stopped at and true if STATES have read it."
   (declare (type string-set set)
            (type sb-sys:system-area-pointer sap)
@@ -649,11 +649,10 @@ have rows.  Return the byte stopped at and true if STATES have read it."
         (a0 (aref states 0)) (a1 (aref states 1))
         (a2 (aref states 2)) (a3 (aref states 3))
         (a4 (aref states 4)) (a5 (aref states 5))
-        (a6 (aref states 6)) (a7 (aref states 7))
         (p (the fixnum (+ from n)))
         (p-end (the fixnum (+ from length)))
         (stepped nil))
-    (declare (type set-entry a0 a1 a2 a3 a4 a5 a6 a7)
+    (declare (type set-entry a0 a1 a2 a3 a4 a5)
              (type fixnum p p-end))
     (macrolet ((next (state at)
                  `(aref table
@@ -669,37 +668,32 @@ have rows.  Return the byte stopped at and true if STATES have read it."
                           a2 (next a2 q) q (the fixnum (+ q stride))
                           a3 (next a3 q) q (the fixnum (+ q stride))
                           a4 (next a4 q) q (the fixnum (+ q stride))
-                          a5 (next a5 q) q (the fixnum (+ q stride))
-                          a6 (next a6 q) q (the fixnum (+ q stride))
-                          a7 (next a7 q)))))
+                          a5 (next a5 q)))))
       (if (= rows-end (length table))
           ;; every state has a row, so a transition that leaves them has the
           ;; accept bit or is dead, and the others are less than 2^30
-          (unless (logtest (logior a0 a1 a2 a3 a4 a5 a6 a7) #xc0000000)
+          (unless (logtest (logior a0 a1 a2 a3 a4 a5) #xc0000000)
             (loop while (< p p-end)
                   do (step-all)
-                     (when (logtest (logior a0 a1 a2 a3 a4 a5 a6 a7)
+                     (when (logtest (logior a0 a1 a2 a3 a4 a5)
                                     #xc0000000)
                        (setf stepped t)
                        (return))
                      (incf p)))
           (when (and (< a0 rows-end) (< a1 rows-end)
                      (< a2 rows-end) (< a3 rows-end)
-                     (< a4 rows-end) (< a5 rows-end)
-                     (< a6 rows-end) (< a7 rows-end))
+                     (< a4 rows-end) (< a5 rows-end))
             (loop while (< p p-end)
                   do (step-all)
                      (unless (and (< a0 rows-end) (< a1 rows-end)
                                   (< a2 rows-end) (< a3 rows-end)
-                                  (< a4 rows-end) (< a5 rows-end)
-                                  (< a6 rows-end) (< a7 rows-end))
+                                  (< a4 rows-end) (< a5 rows-end))
                        (setf stepped t)
                        (return))
                      (incf p)))))
     (setf (aref states 0) a0 (aref states 1) a1
           (aref states 2) a2 (aref states 3) a3
-          (aref states 4) a4 (aref states 5) a5
-          (aref states 6) a6 (aref states 7) a7)
+          (aref states 4) a4 (aref states 5) a5)
     (values (the set-index (- p from)) stepped)))
 
 (defun %lane-hit (set sap states from stride n length)
@@ -728,16 +722,16 @@ lanes is, and the transition there; nil if no lane has found one."
                       (aref states lane))))))
 
 (defun %lanes (set sap from stop state)
-  "As %ADVANCE from FROM to STOP in eight lanes, for a state that does not
+  "As %ADVANCE from FROM to STOP in six lanes, for a state that does not
 accept, in a span much longer than the longest string."
   (declare (type string-set set)
            (type sb-sys:system-area-pointer sap)
            (type fixnum from stop)
            (type set-entry state))
   (let* ((overlap (1- (set-longest set)))
-         (length (ash (the set-index (+ (the set-index (- stop from))
-                                        (* (1- +set-lanes+) overlap)))
-                      -3))
+         (length (floor (the set-index (+ (the set-index (- stop from))
+                                          (* (1- +set-lanes+) overlap)))
+                        +set-lanes+))
          (stride (- length overlap))
          (states (make-array +set-lanes+ :element-type '(unsigned-byte 32)
                                          :initial-element 0))
@@ -772,11 +766,11 @@ accept, in a span much longer than the longest string."
               stop (aref states (1- +set-lanes+)))))
 
 (defun %windowed-search (set sap start end)
-  "STRING-SET-SEARCH in windows that grow, each read in eight lanes."
+  "STRING-SET-SEARCH in windows that grow, each read in six lanes."
   (declare (type string-set set)
            (type sb-sys:system-area-pointer sap)
            (type fixnum start end))
-  (let ((least (max 1024 (* 32 (set-longest set))))
+  (let ((least (max 768 (* 24 (set-longest set))))
         (size +set-first-window+)
         (from (min end (+ start +set-prefix+)))
         (state 0))
@@ -832,7 +826,7 @@ before it begins.  END if there is none."
          (fat-teddy-find (set-fat set) sap start end))
         ((set-first set)
          (%first-search set sap start end))
-        ((and (set-shallow set) (> (- end start) (+ +set-prefix+ 1024)))
+        ((and (set-shallow set) (> (- end start) (+ +set-prefix+ 768)))
          (%windowed-search set sap start end))
         ;; nothing is dead before a match
         (t (values (%advance set sap start end 0)))))

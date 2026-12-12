@@ -27,8 +27,8 @@
   "The most strings the sixteen buckets are used for.")
 
 (defconstant +fat-teddy-long+ 100
-  "The fewest strings of three bytes or more that the eight lanes of the
-automaton read faster than Fat Teddy does.")
+  "The fewest strings of three bytes or more that the automaton reads faster
+than Fat Teddy does.")
 
 (defstruct (fat-teddy (:conc-name fat-) (:constructor %make-fat)
                       (:copier nil) (:predicate nil))
