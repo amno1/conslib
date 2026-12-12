@@ -974,6 +974,24 @@ Safe when SRC and DST point to the same memory with START = DST-START."
          (simd-find-ascii-lut-sap-forward sap from to data)
          (simd-find-ascii-lut-sap-backward sap from to data)))))
 
+(declaim (inline simd-find-pf-literal-sap-forward))
+(defun simd-find-pf-literal-sap-forward
+    (sap start end literal rare-a rare-b case-fold)
+  "Position of the first LITERAL in SAP[START..END), or -1.  A literal of
+one byte is searched with a single load."
+  (declare (type sb-sys:system-area-pointer sap)
+           (type fixnum start end rare-a rare-b)
+           (type ub8-vector literal))
+  (if (= (length literal) 1)
+      (let ((b0 (aref literal 0)))
+        (declare (type (unsigned-byte 8) b0))
+        (if (and case-fold (<= 97 (logior b0 32) 122))
+            (simd-find-bytes2-u8-sap-forward
+             sap start end (logior b0 32) (logandc2 b0 32))
+            (simd-find-u8-sap-forward sap start end b0)))
+      (simd-find-literal-sap-forward
+       sap start end literal rare-a rare-b case-fold)))
+
 (defun prefilter-candidate-sap (regexp sap from limit beg end stop)
   "Return the next candidate start position in SAP for REGEXP, or -1."
   (declare (type compiled-regexp regexp)

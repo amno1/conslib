@@ -725,7 +725,7 @@ Returns the exclusive match end position, or -1."
          (let* ((literal (the ub8-vector (pf-lit required)))
                 (to (- (1+ stop) (length literal))))
            (or (>= low to)
-               (< (simd-find-literal-sap-forward
+               (< (simd-find-pf-literal-sap-forward
                    sap low to literal (pf-rare-a required)
                    (pf-rare-b required) (pf-case-fold required))
                   0))))))
@@ -774,7 +774,7 @@ such string."
            (let* ((literal (the ub8-vector (pf-lit pf)))
                   (to (- (1+ stop) (length literal)))
                   (found (if (< from to)
-                             (simd-find-literal-sap-forward
+                             (simd-find-pf-literal-sap-forward
                               sap from to literal (pf-rare-a pf) (pf-rare-b pf)
                               (pf-case-fold pf))
                              -1)))

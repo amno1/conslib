@@ -154,6 +154,7 @@
    #:simd-find-charset-run-end-sap
    #:simd-find-charset-run-start-sap
    #:simd-find-literal-sap-forward
+   #:simd-find-pf-literal-sap-forward
    #:simd-find-nth-u8-sap-forward
    #:simd-find-u8-sap-backward
    #:simd-find-u8-sap-forward

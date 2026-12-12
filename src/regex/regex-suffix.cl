@@ -112,7 +112,8 @@ one thread."
 
 (defun %match-ending-p (dfa sap start at end)
   "Read back from AT towards START, the start of the line that ends at END.
-Return how many bytes were read if no match ends at AT, else nil."
+Return (VALUES READ MATCHED): READ is the bytes read if no match ends at AT,
+else nil with MATCHED true for a match and nil if the DFA gave up."
   (declare (type line-dfa dfa)
            (type sb-sys:system-area-pointer sap)
            (type fixnum start at end))
@@ -125,34 +126,41 @@ Return how many bytes were read if no match ends at AT, else nil."
                     (next (aref (dfa-table dfa)
                                 (+ entry -2 (aref classes byte)))))
                (when (= next +dfa-unknown+)
-                 (setf next (or (%make-transition dfa entry byte)
-                                +dfa-match+)))
+                 (let ((made (%make-transition dfa entry byte)))
+                   (unless made
+                     (return-from %match-ending-p (values nil nil)))
+                   (setf next (the fixnum made))))
                (when (= next +dfa-match+)
-                 (return-from %match-ending-p nil))
+                 (return-from %match-ending-p (values nil t)))
                (decf pos)
                (when (= next (%dead-entry dfa))
-                 (return-from %match-ending-p (- at pos)))
+                 (return-from %match-ending-p (values (- at pos) nil)))
                (setf entry next)))
     ;; what is before the line is its edge
     (let ((next (aref (dfa-table dfa) (+ entry -2 (aref classes 10)))))
       (when (= next +dfa-unknown+)
-        (setf next (or (%make-transition dfa entry 10) +dfa-match+)))
-      (unless (= next +dfa-match+)
-        (- at start)))))
+        (let ((made (%make-transition dfa entry 10)))
+          (unless made
+            (return-from %match-ending-p (values nil nil)))
+          (setf next (the fixnum made))))
+      (if (= next +dfa-match+)
+          (values nil t)
+          (values (- at start) nil)))))
 
 (defun suffix-may-match-p (check sap start end)
-  "Nil if the line SAP[START..END) cannot match.  CHECK is of the regexp.  A
-check that rules out nothing lets lines through unread for a while, as they
-would be read twice.  Ruling out even a few pays, if they are costly ones."
+  "Nil if the line SAP[START..END) cannot match, :YES if it does, else :MAYBE.
+CHECK is of the regexp.  A check that rules out nothing lets lines through
+unread for a while, as they would be read twice.  Ruling out even a few pays,
+if they are costly ones."
   (declare (type suffix-check check)
            (type fixnum start end))
   (cond ((< (- end start) (sc-shortest check))
          nil)
         ((plusp (sc-idle check))
          (decf (sc-idle check))
-         t)
+         :maybe)
         (t (let ((passed (%read-back-p check sap start end)))
-             (unless passed
+             (unless (eq passed :maybe)
                (incf (sc-ruled-out check)))
              (when (= (incf (sc-seen check)) +suffix-sample+)
                (when (zerop (sc-ruled-out check))
@@ -162,7 +170,8 @@ would be read twice.  Ruling out even a few pays, if they are costly ones."
              passed))))
 
 (defun %read-back-p (check sap start end)
-  "Nil if reading back shows that the line SAP[START..END) cannot match."
+  "Nil if reading back shows that the line SAP[START..END) cannot match,
+:YES if it shows that it does, else :MAYBE."
   (declare (type suffix-check check)
            (type sb-sys:system-area-pointer sap)
            (type fixnum start end))
@@ -170,25 +179,29 @@ would be read twice.  Ruling out even a few pays, if they are costly ones."
          (literal (the ub8-vector (pf-lit pf)))
          (size (length literal))
          (to (- (1+ end) size))
-         (from start)
+         (from (max start (+ start (- (sc-shortest check) size))))
          ;; reading back far from many places costs more than matching
          (left (+ 64 (* 4 (the (unsigned-byte 48) (- end start))))))
     (declare (type fixnum size to from left))
     (loop
       (let ((found (if (< from to)
-                       (simd-find-literal-sap-forward
+                       (simd-find-pf-literal-sap-forward
                         sap from to literal (pf-rare-a pf) (pf-rare-b pf)
                         (pf-case-fold pf))
                        -1)))
         (declare (type fixnum found))
         (when (< found 0)
           (return nil))
-        (let ((read (%match-ending-p (sc-dfa check) sap start (+ found size)
-                                     end)))
+        (multiple-value-bind (read matched)
+            (%match-ending-p (sc-dfa check) sap start (+ found size) end)
+          (when matched
+            (return (if (dfa-certain-p (sc-dfa check) sap start end)
+                        :yes
+                        :maybe)))
           (unless read
-            (return t))
+            (return :maybe))
           (when (minusp (decf left (the fixnum read)))
-            (return t)))
+            (return :maybe)))
         (setf from (1+ found))))))
 
 ;;; A regexp whose every match ends a line, such as ([a-z]+)+$, is read back
