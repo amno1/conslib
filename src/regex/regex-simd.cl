@@ -1347,8 +1347,20 @@ a lowercase letter.  Return the ones that do and all."
         (values matched all)
         (values (+ matched prev) (1+ all)))))
 
+(defmacro %run-mask (raw before k width)
+  "The places of RAW, a WIDTH-bit mask, that end a run of K ones.  BEFORE is the
+mask of the vector before."
+  `(let ((run ,raw))
+     (declare (type (unsigned-byte ,width) run))
+     (loop for j of-type (integer 1 8) from 1 below ,k
+           do (setf run
+                    (logand run
+                            (logior (ldb (byte ,width 0) (ash ,raw j))
+                                    (ash ,before (- j ,width))))))
+     run))
+
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (defun %gen-cr-count-form (kind width)
+  (defun %gen-cr-count-form (kind width &optional runs)
     "The body of a counter of the lines that have a byte of a CHARSET-RUN of KIND."
     (let ((lut (member kind '(:pos-lut :neg-lut)))
           (wmask (if (= width 64) #xffffffffffffffff #xffffffff)))
@@ -1356,9 +1368,12 @@ a lowercase letter.  Return the ones that do and all."
              (matched 0)
              (all 0)
              ;; the line so far has had a byte of the run
-             (carry 0))
+             (carry 0)
+             ,@(when runs '((raw-before 0) (run 0))))
          (declare (type fixnum i matched all)
-                  (type bit carry))
+                  (type bit carry)
+                  ,@(when runs '((type (unsigned-byte 64) raw-before)
+                                 (type fixnum run))))
          ,@(when (plusp width)
              `((,@(if lut '(sb-sys:with-pinned-objects (wide)) '(progn))
                 (let* ((delim-v (%broadcast-8 delim))
@@ -1383,65 +1398,114 @@ a lowercase letter.  Return the ones that do and all."
                         do (let* ((v (%load-8 sap i))
                                   (nl (the (unsigned-byte ,width)
                                            (%mask-8= v delim-v)))
-                                  (hit (the (unsigned-byte ,width)
+                                  (raw (the (unsigned-byte ,width)
                                             (%cr-match-mask
                                              ,kind v lo0-v span0-v lo1-v span1-v
                                              t0 t1 delim-v low high nibble zero-v)))
+                                  (hit ,(if runs
+                                            `(%run-mask raw raw-before min-run
+                                                        ,width)
+                                            'raw))
                                   ;; A carry runs from each hit up the bytes that
                                   ;; are not newlines, and ends in the newline.
                                   (quiet (logxor nl ,wmask))
                                   (first (logand ,wmask (+ quiet hit)))
                                   (sum (logand ,wmask (+ first carry))))
                              (declare (type (unsigned-byte ,width)
-                                            nl hit quiet first sum))
+                                            nl raw hit quiet first sum))
                              (incf all (fpopcount nl))
                              (incf matched (fpopcount (logand nl sum)))
                              (setf carry (if (or (< first quiet) (< sum first))
                                              1
-                                             0)))
+                                             0))
+                             ,@(when runs '((setf raw-before raw))))
                            (incf i ,width))))))
+         ;; the run that ends at the last vector goes on
+         ,@(when (and runs (plusp width))
+             `((let ((open (logxor raw-before ,wmask)))
+                 (setf run (if (zerop open)
+                               ,width
+                               (- ,width (integer-length open)))))))
          (loop while (< i end)
                do (let ((b (sb-sys:sap-ref-8 sap i)))
                     (cond ((= b delim)
                            (incf all)
                            (incf matched carry)
-                           (setf carry 0))
+                           (setf carry 0 ,@(when runs '(run 0))))
                           ((%cr-scalar-match-p ,kind b lo0 hi0 lo1 hi1 b0 b1 delim
                                                (the (simple-array (unsigned-byte 8) (128))
                                                     wide))
-                           (setf carry 1))))
+                           ,@(if runs
+                                 '((incf run)
+                                   (when (>= run min-run)
+                                     (setf carry 1)))
+                                 '((setf carry 1))))
+                          ,@(when runs '((t (setf run 0))))))
                   (incf i))
          (if (= (sb-sys:sap-ref-8 sap (1- end)) delim)
              (values matched all)
              (values (+ matched carry) (1+ all)))))))
 
-(defun simd-count-charset-lines-sap (sap start end cr)
+(defmacro %define-charset-counter (name runs documentation)
+  "Define NAME, a counter of the lines of CHARSET-RUN CR that RUNS says: with a
+run of MIN-RUN bytes of it if true, else with one."
+  (let ((width (regex-simd-width 1)))
+    `(defun ,name (sap start end cr ,@(when runs '(min-run)))
+       ,documentation
+       (declare (type sb-sys:system-area-pointer sap)
+                (type fixnum start end)
+                (type charset-run cr)
+                ,@(when runs '((type (integer 2 8) min-run)))
+                (optimize (speed 3) (safety 0) (debug 0)))
+       (when (>= start end)
+         (return-from ,name (values 0 0)))
+       (let* ((lo0 (cr-lo0 cr))
+              (span0 (cr-span0 cr))
+              (hi0 (+ lo0 span0))
+              (lo1 (cr-lo1 cr))
+              (span1 (cr-span1 cr))
+              (hi1 (+ lo1 span1))
+              (b0 (cr-b0 cr))
+              (b1 (cr-b1 cr))
+              (delim (cr-delim cr))
+              (wide (cr-lut-wide cr)))
+         (declare (type (unsigned-byte 8) lo0 span0 lo1 span1 b0 b1 delim)
+                  (type fixnum hi0 hi1)
+                  (ignorable lo0 span0 hi0 lo1 span1 hi1 b0 b1 delim wide))
+         (ecase (cr-kind cr)
+           ,@(loop for kind in (if runs
+                                   '(:range :range2 :pos-lut)
+                                   '(:range :range2 :pos-lut :neg-bytes2
+                                     :neg-range :neg-lut))
+                   collect `(,kind ,(%gen-cr-count-form kind width runs))))))))
+
+(%define-charset-counter simd-count-charset-lines-sap nil
   "Count the lines in SAP[START..END) that have a byte of the CHARSET-RUN CR,
-and all of them.  Return both."
-  (declare (type sb-sys:system-area-pointer sap)
-           (type fixnum start end)
-           (type charset-run cr)
-           (optimize (speed 3) (safety 0) (debug 0)))
-  (when (>= start end)
-    (return-from simd-count-charset-lines-sap (values 0 0)))
-  (let* ((lo0 (cr-lo0 cr))
-         (span0 (cr-span0 cr))
-         (hi0 (+ lo0 span0))
-         (lo1 (cr-lo1 cr))
-         (span1 (cr-span1 cr))
-         (hi1 (+ lo1 span1))
-         (b0 (cr-b0 cr))
-         (b1 (cr-b1 cr))
-         (delim (cr-delim cr))
-         (wide (cr-lut-wide cr)))
-    (declare (type (unsigned-byte 8) lo0 span0 lo1 span1 b0 b1 delim)
-             (type fixnum hi0 hi1)
-             (ignorable lo0 span0 hi0 lo1 span1 hi1 b0 b1 delim wide))
-    #.(let ((width (regex-simd-width 1)))
-        `(ecase (cr-kind cr)
-           ,@(loop for kind in '(:range :range2 :pos-lut :neg-bytes2
-                                 :neg-range :neg-lut)
-                   collect `(,kind ,(%gen-cr-count-form kind width)))))))
+and all of them.  Return both.")
+
+(%define-charset-counter simd-count-charset-runs-sap t
+  "Count the lines in SAP[START..END) that have MIN-RUN bytes of the
+CHARSET-RUN CR in a row, and all of them.  Return both.")
+
+(defun %set-run-counter (regexp delim)
+  "A CHARSET-RUN, and a count from 2 to 8, if REGEXP matches a line that has
+that many bytes of the run in a row, as [0-9]{4} does.  Else nil."
+  (declare (type compiled-regexp regexp)
+           (type (unsigned-byte 8) delim))
+  (let ((items (ast-flat-items (re-ast regexp))))
+    (when (and items (null (rest items))
+               (eq (first (first items)) :repeat)
+               (not (and (re-utf8 regexp) (re-case-fold regexp))))
+      (destructuring-bind (body low high &rest more) (rest (first items))
+        (declare (ignore more))
+        (let ((bits (and (typep low '(integer 2 8))
+                         (or (< high 0) (>= high low))
+                         (%set-node-bits body (re-case-fold regexp)
+                                         (re-utf8 regexp)))))
+          (when bits
+            (let ((cr (%charset-run-from-bits bits nil delim)))
+              (when (and cr (member (cr-kind cr) '(:range :range2 :pos-lut)))
+                (values cr low)))))))))
 
 (defun make-line-counter (regexp delim)
   "A function of SAP, START and END that returns how many of the lines of
@@ -1459,6 +1523,10 @@ are.  Nil if REGEXP is not a run of bytes of a set, or a byte at the end."
                     (and (not utf8) (not (eq (cr-kind cr) :utf8-syntax)))))
            (lambda (sap start end)
              (simd-count-charset-lines-sap sap start end cr)))
+          ((multiple-value-bind (run min-run) (%set-run-counter regexp delim)
+             (and run
+                  (lambda (sap start end)
+                    (simd-count-charset-runs-sap sap start end run min-run)))))
           (t
            (let ((es (build-eol-suffix regexp delim)))
              (when (and es

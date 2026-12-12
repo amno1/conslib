@@ -360,9 +360,22 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
   (declare (type re-charset cs))
   (and (zerop (length (cs-ranges cs)))
        (or (not utf8)
-           ;; :xdigit (11) and :ascii (12) are ASCII-only even in UTF-8.
+           ;; :digit (4), :xdigit (11) and :ascii (12) are ASCII-only even in
+           ;; UTF-8.
            (zerop (logandc2 (cs-class-mask cs)
-                            (logior (ash 1 11) (ash 1 12)))))))
+                            (logior (ash 1 4) (ash 1 11) (ash 1 12)))))))
+
+(defun %set-node-bits (node case-fold utf8)
+  "The ASCII bits of NODE if it is one character of a set, or nil."
+  (case (first node)
+    (:char (let ((code (second node)))
+             (and (typep code '(integer 0 127))
+                  (%fold-ascii-bits (ash 1 code) case-fold))))
+    (:set (let ((cs (second node)))
+            (and (not (cs-negated cs))
+                 (%ascii-only-charset-p cs utf8)
+                 (%fold-ascii-bits (logior (cs-lo cs) (ash (cs-hi cs) 64))
+                                   case-fold))))))
 
 (defun %fold-ascii-bits (bits case-fold)
   (if (not case-fold)
@@ -624,20 +637,26 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
   (declare (type compiled-regexp regexp)
            (type (unsigned-byte 8) line-delim))
   (multiple-value-bind (bits negated-p) (extract-charset-run-spec regexp)
-    (unless bits
-      (return-from build-charset-run (%build-utf8-syntax-run regexp line-delim)))
+    (if bits
+        (%charset-run-from-bits bits negated-p line-delim)
+        (%build-utf8-syntax-run regexp line-delim))))
+
+(defun %charset-run-from-bits (bits negated-p line-delim)
+  "The CHARSET-RUN of the ASCII BITS, or of the others if NEGATED-P, or nil."
+  (declare (type (unsigned-byte 8) line-delim))
+  (progn
     (if (not negated-p)
         (let ((match-bits (logandc2 bits (ash 1 line-delim))))
           (when (zerop match-bits)
-            (return-from build-charset-run nil))
+            (return-from %charset-run-from-bits nil))
           (multiple-value-bind (lo0 span0) (%single-ascii-range match-bits)
             (when lo0
-              (return-from build-charset-run
+              (return-from %charset-run-from-bits
                 (make-charset-run :kind :range :lo0 lo0 :span0 span0
                                   :delim line-delim))))
           (multiple-value-bind (lo0 span0 lo1 span1) (%two-ascii-ranges match-bits)
             (when lo0
-              (return-from build-charset-run
+              (return-from %charset-run-from-bits
                 (make-charset-run :kind :range2
                                   :lo0 lo0 :span0 span0 :lo1 lo1 :span1 span1
                                   :delim line-delim))))
@@ -654,12 +673,12 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
                    (b1 (if (plusp rem)
                            (1- (integer-length (logand rem (- rem))))
                            b0)))
-              (return-from build-charset-run
+              (return-from %charset-run-from-bits
                 (make-charset-run :kind :neg-bytes2 :b0 b0 :b1 b1 :delim line-delim))))
           (let ((other-bits (logandc2 bits (ash 1 line-delim))))
             (multiple-value-bind (lo0 span0) (%single-ascii-range other-bits)
               (when lo0
-                (return-from build-charset-run
+                (return-from %charset-run-from-bits
                   (make-charset-run :kind :neg-range
                                     :lo0 lo0 :span0 span0 :delim line-delim)))))
           (multiple-value-bind (low high) (build-nibble-luts stop-bits)
