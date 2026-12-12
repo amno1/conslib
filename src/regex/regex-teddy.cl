@@ -32,7 +32,7 @@
   ;; for the first eight buckets and then the others, one for each byte
   (tables nil :type simple-vector)
   ;; how many first bytes are looked at
-  (bytes 3 :type (integer 2 3))
+  (bytes 3 :type (integer 2 4))
   ;; by first byte, the strings that begin with it
   (by-first nil :type simple-vector)
   (case-fold nil :type boolean))
@@ -40,7 +40,7 @@
 (defun %fat-tables (literals case-fold bytes)
   "The nibble tables of the first BYTES bytes of LITERALS."
   (declare (type simple-vector literals)
-           (type (integer 2 3) bytes))
+           (type (integer 2 4) bytes))
   (loop for position from 0 below bytes
         collect (teddy-fill-pos-tables literals position case-fold t)))
 
@@ -70,15 +70,20 @@
   "A scanner for LITERALS, or nil if there are too many, or one is too short."
   (declare (type list literals))
   (let ((count (length literals))
+        (width (the fixnum (regex-simd-width 1)))
         (shortest (loop for literal in literals
                         minimize (length (the ub8-vector literal)))))
     (when (and (<= count +fat-teddy-max+)
                (>= shortest 2)
-               (plusp (the fixnum (regex-simd-width 1))))
+               (plusp width))
       ;; those that begin alike share buckets, which then pass fewer places
       (let ((sorted (sort (coerce literals 'simple-vector) #'%literal<))
             (half (ceiling count 2))
-            (bytes (if (= shortest 2) 2 3)))
+            ;; four bytes need sixteen table registers, which only the wide
+            ;; vectors have
+            (bytes (cond ((= shortest 2) 2)
+                         ((and (>= shortest 4) (= width 64)) 4)
+                         (t 3))))
         (%make-fat
          :case-fold (and case-fold t)
          :bytes bytes
@@ -162,11 +167,11 @@
 
 (defmacro %fat-mask (sap at nibble tables)
   "A bit for each place of the vector at AT where some bucket passes.  TABLES
-has those of two or three bytes for one half, then for the other."
+has those of two to four bytes for one half, then for the other."
   (declare (type list tables))
   (let ((bytes (floor (length tables) 4))
-        (lows (loop repeat 3 collect (gensym "LOW")))
-        (highs (loop repeat 3 collect (gensym "HIGH"))))
+        (lows (loop repeat 4 collect (gensym "LOW")))
+        (highs (loop repeat 4 collect (gensym "HIGH"))))
     (flet ((half (names)
              (reduce (lambda (a b) `(%and-8 ,a ,b))
                      (loop for (low-table high-table) on names by #'cddr
@@ -240,13 +245,18 @@ that span is too short for a vector."
            (optimize (speed 3) (safety 0) (debug 0)))
   #.(let ((width (regex-simd-width 1)))
       (when (plusp width)
-        `(if (= (fat-bytes fat) 2)
-             (when (> (- end start) ,width)
-               (%fat-vectors fat sap start end
-                             (l0 h0 l1 h1 m0 k0 m1 k1)))
-             (when (> (- end start) ,(1+ width))
-               (%fat-vectors fat sap start end
-                             (l0 h0 l1 h1 l2 h2 m0 k0 m1 k1 m2 k2)))))))
+        `(case (fat-bytes fat)
+           (2 (when (> (- end start) ,width)
+                (%fat-vectors fat sap start end
+                              (l0 h0 l1 h1 m0 k0 m1 k1))))
+           (3 (when (> (- end start) ,(1+ width))
+                (%fat-vectors fat sap start end
+                              (l0 h0 l1 h1 l2 h2 m0 k0 m1 k1 m2 k2))))
+           ,@(when (= width 64)
+               `((t (when (> (- end start) ,(+ width 2))
+                      (%fat-vectors fat sap start end
+                                    (l0 h0 l1 h1 l2 h2 l3 h3
+                                     m0 k0 m1 k1 m2 k2 m3 k3))))))))))
 
 (defun fat-teddy-find (fat sap start end)
   "Where the leftmost string of FAT in SAP[START..END) begins, or END."
