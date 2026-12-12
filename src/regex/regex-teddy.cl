@@ -100,11 +100,17 @@
   (declare (type fat-teddy fat)
            (type sb-sys:system-area-pointer sap)
            (type fixnum at end))
-  (loop for literal across (the simple-vector
-                                (svref (fat-by-first fat)
-                                       (sb-sys:sap-ref-8 sap at)))
-        thereis (and (<= (length (the ub8-vector literal)) (- end at))
-                     (literal-at-sap sap at literal (fat-case-fold fat)))))
+  (let* ((second (if (< (1+ at) end) (sb-sys:sap-ref-8 sap (1+ at)) 0))
+         (folded (if (and (fat-case-fold fat) (<= 65 second 90))
+                     (+ second 32)
+                     second)))
+    (declare (type (unsigned-byte 8) second folded))
+    (loop for literal across (the simple-vector
+                                  (svref (fat-by-first fat)
+                                         (sb-sys:sap-ref-8 sap at)))
+          thereis (and (<= (length (the ub8-vector literal)) (- end at))
+                       (= (aref (the ub8-vector literal) 1) folded)
+                       (literal-at-sap sap at literal (fat-case-fold fat))))))
 
 (defmacro %and-8 (a b)
   (cond
