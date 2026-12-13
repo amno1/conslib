@@ -31,6 +31,9 @@
   (defvar *regex-simd-backend* nil
     "The instruction set of the search kernels: :avx512, :avx2, or :scalar.")
   (defun detect-regex-simd-backend ()
+    ;; The SIMD packages may not exist, so the functions are found by name
+    ;; at run time, which is a full call the compiler cannot see through.
+    (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
     (let ((no-simd (sb-ext:posix-getenv "SED_NO_SIMD")))
       (when (and no-simd (plusp (length no-simd)))
         (return-from detect-regex-simd-backend :scalar)))
@@ -48,11 +51,15 @@
     (string-equal *regex-simd-backend* name))
   (defun regex-simd-width (element-bytes)
     "Return how many ELEMENT-BYTES elements fit in one vector, or 0 for scalar."
-    (floor (cond ((simd-backend-p "avx512") 64)
-                 ((simd-backend-p "avx2") 32)
-                 ((simd-backend-p "scalar") 0)
-                 (t (error "Not a SIMD backend: ~S" *regex-simd-backend*)))
-           element-bytes)))
+    (declare (type (integer 1 64) element-bytes))
+    (the (integer 0 64)
+         (floor (the (integer 0 64)
+                     (cond ((simd-backend-p "avx512") 64)
+                           ((simd-backend-p "avx2") 32)
+                           ((simd-backend-p "scalar") 0)
+                           (t (error "Not a SIMD backend: ~S"
+                                     *regex-simd-backend*))))
+                element-bytes))))
 
 ;;; Backend primitives
 
@@ -211,6 +218,7 @@
   "Define NAME-forward and NAME-backward over (SAP START END . PARAMETERS).
 
 The option :reach is how far past a place the mask reads, less one vector."
+  (declare (type symbol name))
   (let* ((pinned (kernel-option "pinned" options))
          (prepare (kernel-option "prepare" options))
          (mask (kernel-option "mask" options))
@@ -221,15 +229,17 @@ The option :reach is how far past a place the mask reads, less one vector."
          (width (regex-simd-width 1))
          (forward (intern (concatenate 'string (string name) "-FORWARD")))
          (backward (intern (concatenate 'string (string name) "-BACKWARD"))))
+    (declare (type (integer 0 64) width))
     (flet ((definition (function-name body)
              `(defun ,function-name (sap start end ,@parameters)
                 (declare (type sb-sys:system-area-pointer sap)
                          (type fixnum start end)
                          ,@declarations
                          (optimize (speed 3) (safety 0) (debug 0)))
-                (block kernel
-                  ,@body
-                  -1)))
+                (the fixnum
+                     (block kernel
+                       ,@body
+                       -1))))
            (vectors (loop-form short-form)
              (flet ((prepared (form)
                       (let ((inner `(let* (,@prepare) ,form)))
@@ -931,12 +941,20 @@ Safe when SRC and DST point to the same memory with START = DST-START."
 
 (declaim (inline simd-find-u8-ub8-forward simd-count-u8-ub8))
 (defun simd-find-u8-ub8-forward (vec start end byte)
-  (declare (type ub8-vector vec) (type fixnum start end) (type (unsigned-byte 8) byte))
+  ;; The SAP is boxed to be passed to the kernel, which is a full call.
+  (declare (type ub8-vector vec)
+           (type fixnum start end)
+           (type (unsigned-byte 8) byte)
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
   (sb-sys:with-pinned-objects (vec)
     (simd-find-u8-sap-forward (sb-sys:vector-sap vec) start end byte)))
 
 (defun simd-count-u8-ub8 (vec start end byte)
-  (declare (type ub8-vector vec) (type fixnum start end) (type (unsigned-byte 8) byte))
+  ;; The SAP is boxed to be passed to the kernel, which is a full call.
+  (declare (type ub8-vector vec)
+           (type fixnum start end)
+           (type (unsigned-byte 8) byte)
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
   (sb-sys:with-pinned-objects (vec)
     (simd-count-u8-sap (sb-sys:vector-sap vec) start end byte)))
 
@@ -994,6 +1012,10 @@ one byte is searched with a single load."
       (simd-find-literal-sap-forward
        sap start end literal rare-a rare-b case-fold)))
 
+(declaim (ftype (function (compiled-regexp sb-sys:system-area-pointer
+                           fixnum fixnum fixnum fixnum fixnum)
+                          (values fixnum &optional))
+                prefilter-candidate-sap))
 (defun prefilter-candidate-sap (regexp sap from limit beg end stop)
   "Return the next candidate start position in SAP for REGEXP, or -1."
   (declare (type compiled-regexp regexp)
@@ -1178,10 +1200,12 @@ one byte is searched with a single load."
                          b)))
              (incf i)
              (incf j))
-    (- end start)))
+    (the fixnum (- end start))))
 
 (defmacro %cr-match-mask (kind v lo0-v span0-v lo1-v span1-v t0 t1 delim-v low high nibble zero-v)
   "Return the width-bit mask of bytes in vector V belonging to CHARSET-RUN KIND."
+  ;; WMASK is a 64-bit integer that is boxed to be put into the form.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((wmask (if (simd-backend-p "avx512") #xffffffffffffffff #xffffffff)))
     (ecase kind
       (:range
@@ -1213,6 +1237,7 @@ one byte is searched with a single load."
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defun %gen-cr-scan-form (name kind invert-p not-found-expr width wmask)
+    (declare (type (integer 0 64) width))
     (let ((need-lut (member kind '(:pos-lut :neg-lut))))
       (labels ((hit-mask-expr (pos-form)
                  (let ((raw `(%cr-match-mask ,kind (%load-8 sap ,pos-form)
@@ -1274,9 +1299,17 @@ one byte is searched with a single load."
            ,not-found-expr)))))
 
 (defmacro %define-cr-scanner (name invert-p not-found-expr)
+  ;; WMASK is a 64-bit integer that is boxed to be put into the form.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let* ((width (regex-simd-width 1))
          (wmask (if (= width 64) #xffffffffffffffff #xffffffff)))
-    `(defun ,name (sap start end cr)
+    (declare (type (integer 0 64) width))
+    `(progn
+     (declaim (ftype (function (sb-sys:system-area-pointer fixnum fixnum
+                                charset-run)
+                               (values fixnum &optional))
+                     ,name))
+     (defun ,name (sap start end cr)
        (declare (type sb-sys:system-area-pointer sap)
                 (type fixnum start end)
                 (type charset-run cr)
@@ -1302,7 +1335,7 @@ one byte is searched with a single load."
            (:pos-lut    ,(%gen-cr-scan-form name :pos-lut invert-p not-found-expr width wmask))
            (:neg-bytes2 ,(%gen-cr-scan-form name :neg-bytes2 invert-p not-found-expr width wmask))
            (:neg-range  ,(%gen-cr-scan-form name :neg-range invert-p not-found-expr width wmask))
-           (:neg-lut    ,(%gen-cr-scan-form name :neg-lut invert-p not-found-expr width wmask)))))))
+           (:neg-lut    ,(%gen-cr-scan-form name :neg-lut invert-p not-found-expr width wmask))))))))
 
 (%define-cr-scanner simd-find-charset-run-start-sap nil -1)
 (%define-cr-scanner simd-find-charset-run-end-sap t end)
@@ -1381,7 +1414,9 @@ mask of the vector before."
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defun %gen-cr-count-form (kind width &optional runs)
-    "The body of a counter of the lines that have a byte of a CHARSET-RUN of KIND."
+    "The body of a counter of the lines that have a byte of a CHARSET-RUN of
+KIND."
+    (declare (type (integer 0 64) width))
     (let ((lut (member kind '(:pos-lut :neg-lut)))
           (wmask (if (= width 64) #xffffffffffffffff #xffffffff)))
       `(let ((i start)
