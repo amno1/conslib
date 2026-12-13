@@ -63,7 +63,7 @@ where the row begins, plus two."
   ;; how far to look at a time, more the longer nothing has matched
   (window +dfa-first-window+ :type fixnum)
   ;; for each row: the context, then the automaton's states
-  (rows (make-array 64 :adjustable t :fill-pointer 0) :type vector)
+  (rows (make-array 64 :adjustable t :fill-pointer 0) :type growable-vector)
   (numbers (make-hash-table :test 'equal) :type hash-table)
   ;; bytes scanned and states made since the table was last cleared
   (scanned 0 :type fixnum)
@@ -165,6 +165,8 @@ The second value is true if the match state is reached."
 
 (defun %state-key (context states)
   "A name for the set of STATES after a byte of CONTEXT."
+  (declare (type symbol context)
+           (type list states))
   (let ((key (make-string (1+ (length states)))))
     (setf (char key 0) (char (symbol-name context) 0))
     (loop for state of-type fixnum in (sort (copy-list states) #'<)
@@ -172,6 +174,9 @@ The second value is true if the match state is reached."
           do (setf (char key i) (code-char state)))
     key))
 
+(declaim (ftype (function (line-dfa symbol list)
+                          (values (unsigned-byte 32) &optional))
+                %add-row))
 (defun %add-row (dfa context states)
   "The table entry of the state made of CONTEXT and STATES."
   (declare (type line-dfa dfa))
@@ -212,13 +217,23 @@ The second value is true if the match state is reached."
   (declare (type line-dfa dfa))
   (+ 2 (* 4 (dfa-width dfa))))
 
+(declaim (ftype (function (line-dfa (unsigned-byte 32) (unsigned-byte 8))
+                          (values (unsigned-byte 32) &optional))
+                %next-entry))
+(declaim (inline %entry-row))
+(defun %entry-row (dfa entry)
+  "The row of DFA that the state ENTRY is."
+  (declare (type line-dfa dfa)
+           (type (integer 2 #xFFFFFFFF) entry))
+  (aref (dfa-rows dfa) (floor (- entry 2) (dfa-width dfa))))
+
 (defun %next-entry (dfa entry byte)
   "What the state ENTRY becomes on BYTE: another entry, or +DFA-MATCH+."
   (declare (type line-dfa dfa)
-           (type fixnum entry)
+           (type (unsigned-byte 32) entry)
            (type (unsigned-byte 8) byte))
   (let* ((nfa (dfa-nfa dfa))
-         (row (aref (dfa-rows dfa) (floor (- entry 2) (dfa-width dfa))))
+         (row (%entry-row dfa entry))
          (after (%byte-context byte)))
     (multiple-value-bind (takers matched)
         (%closure nfa (cdr row) (car row) after)
@@ -254,17 +269,20 @@ The second value is true if the match state is reached."
                                :initial-element +dfa-unknown+)
                    table))))
 
+(declaim (ftype (function (line-dfa (unsigned-byte 32) (unsigned-byte 8))
+                          (values (or null (unsigned-byte 32)) &optional))
+                %make-transition))
 (defun %make-transition (dfa entry byte)
   "Fill in the transition of ENTRY on BYTE and return it, or nil if the table
 had to be cleared so often that the DFA is not worth it."
   (declare (type line-dfa dfa)
-           (type fixnum entry)
+           (type (unsigned-byte 32) entry)
            (type (unsigned-byte 8) byte))
   (when (and (%fullp dfa) (< (length (dfa-table dfa)) (dfa-limit dfa)))
     (%grow-table dfa))
   (when (%fullp dfa)
     ;; keep the state we are in
-    (let ((row (aref (dfa-rows dfa) (floor (- entry 2) (dfa-width dfa)))))
+    (let ((row (%entry-row dfa entry)))
       (when (and (> (incf (dfa-clears dfa)) 3)
                  (< (dfa-scanned dfa) (* 10 (length (dfa-rows dfa)))))
         (return-from %make-transition nil))
@@ -493,7 +511,8 @@ longer be told, or nil."
            (type fixnum start end size))
   (if (<= (- end start) size)
       end
-      (let ((newline (simd-find-u8-sap-forward sap (+ start size) end 10)))
+      (let ((newline (simd-find-u8-sap-forward sap (the fixnum (+ start size))
+                                                 end 10)))
         (declare (type fixnum newline))
         (if (< newline 0) end (1+ newline)))))
 
