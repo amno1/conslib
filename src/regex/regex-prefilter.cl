@@ -41,6 +41,8 @@
 ,.-_(){}[]\"'/:;="
   "ASCII characters ordered roughly from most to least common.")
 
+(declaim (type (simple-array character (*)) *re-common-characters*))
+
 (declaim (inline character-frequency))
 (defun character-frequency (code)
   "Return how common byte CODE is; higher is more common, 0 is rare."
@@ -108,12 +110,15 @@ at a known byte offset, or NIL."
         (best nil)
         (best-length 1)
         (best-offset 0))
+    (declare (type fixnum offset best-length best-offset))
     (loop while items
           do (cond ((char-item-p (first items))
                     (let* ((codes (loop while (and items (char-item-p (first items)))
                                         collect (second (pop items))))
                            (vec (make-literal codes case-fold utf8))
                            (vlen (length vec)))
+                      (declare (type ub8-vector vec)
+                               (type fixnum vlen))
                       (when (> vlen best-length)
                         (setf best vec
                               best-length vlen
@@ -162,6 +167,7 @@ ITEMS are the nodes that the pattern matches in sequence."
                       collect (second (pop items)))))
     (when codes
       (let ((vec (make-literal codes case-fold utf8)))
+        (declare (type ub8-vector vec))
         (when (plusp (length vec))
           vec)))))
 
@@ -174,9 +180,10 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
         (lo (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))
         (hi (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
     (loop for lit across literals
-          for idx of-type fixnum from 0
+          for idx of-type (unsigned-byte 24) from 0
           for bit of-type (unsigned-byte 8)
-            = (ash 1 (if runs (floor (* idx 8) count) (logand idx 7)))
+            = (ash 1 (the (integer 0 7)
+                          (if runs (floor (* idx 8) count) (logand idx 7))))
           for b of-type (unsigned-byte 8) = (aref (the ub8-vector lit) pos)
           do (flet ((add-byte (byte)
                       (setf (aref lo (logand byte 15))
@@ -191,6 +198,7 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
 (defun teddy-prefilter (ast case-fold utf8)
   "Build a :teddy prefilter for literal alternations when applicable, else NIL."
   (let ((branches (unwrap-top-alt ast)))
+    (declare (type list branches))
     (when (and branches (<= 2 (length branches) +re-teddy-max-literals+))
       (let ((lits (mapcar (lambda (b) (branch-leading-literal b case-fold utf8))
                           branches)))
@@ -202,7 +210,10 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
                                        (the ub8-vector v)))
                               lits)))
           (let* ((vec (coerce lits 'simple-vector))
-                 (min-len (reduce #'min vec :key (lambda (v) (length (the ub8-vector v)))))
+                 (min-len (the fixnum
+                               (reduce #'min vec
+                                       :key (lambda (v)
+                                              (length (the ub8-vector v))))))
                  (wide0 (teddy-fill-pos-tables vec 0 case-fold))
                  (wide1 (when (>= min-len 2)
                           (teddy-fill-pos-tables vec 1 case-fold))))
@@ -236,6 +247,13 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
                                 (or (char-class-p code class utf8)
                                     (and case-fold
                                          (char-class-p folded class utf8)))))))))
+
+(declaim (ftype (function (t t t) (values (unsigned-byte 128) t t &optional))
+                charset-first-set char-first-set syntax-first-set
+                seq-first-set alt-first-set)
+         (ftype (function (cons t t)
+                          (values (unsigned-byte 128) t t &optional))
+                first-set))
 
 (defun charset-first-set (charset case-fold utf8)
   ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
@@ -280,6 +298,8 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
     (values set (or utf8 negated) nil)))
 
 (defun seq-first-set (nodes case-fold utf8)
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((set 0)
         (others nil))
     (dolist (node nodes (values set others t))
@@ -291,6 +311,8 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
           (return (values set others nil)))))))
 
 (defun alt-first-set (nodes case-fold utf8)
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((set 0)
         (others nil)
         (nullable nil))
@@ -342,6 +364,8 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
                          :case-fold case-fold))))
 
 (defun set-prefilter (set others case-fold)
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (flet ((made (&rest arguments)
            (apply #'make-re-prefilter :case-fold case-fold arguments)))
     (let ((count (logcount set)))
@@ -381,6 +405,8 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
 
 (defun %set-node-bits (node case-fold utf8)
   "The ASCII bits of NODE if it is one character of a set, or nil."
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (case (first node)
     (:char (let ((code (second node)))
              (and (typep code '(integer 0 127))
@@ -486,6 +512,8 @@ disjoint from CS (e.g. [a-z]+=[0-9]+). Returns a :lead-cs-literal prefilter or N
 
 (declaim (inline set-fastmap))
 (defun set-fastmap (regexp set others nullable)
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (setf (re-fastmap-lo regexp) (ldb (byte 64 0) set)
         (re-fastmap-hi regexp) (ldb (byte 64 64) set)
         (re-fastmap-non-ascii regexp) (and others t)
@@ -507,6 +535,8 @@ It is nil also where the prefilter of REGEXP already looks for a string."
 
 (defun analyze-regexp (regexp)
   "Compute the fastmap and SIMD prefilter for REGEXP."
+  ;; SET-FASTMAP is inlined here and splits a 128-bit integer.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (multiple-value-bind (set others nullable)
       (first-set (re-ast regexp) (re-case-fold regexp) (re-utf8 regexp))
     (set-fastmap regexp set others nullable)
@@ -516,6 +546,8 @@ It is nil also where the prefilter of REGEXP already looks for a string."
 
 ;;; Direct ASCII [charset]+ run descriptor (VM bypass for subst.cl)
 
+;; The 64-bit slots are boxed when read through their accessors.
+(declaim (sb-ext:muffle-conditions sb-ext:compiler-note))
 (defstruct (charset-run (:conc-name cr-) (:copier nil))
   ;; :range, :range2, :pos-lut, :neg-bytes2, :neg-range, :neg-lut, or :utf8-syntax
   (kind :pos-lut :type keyword)
@@ -531,6 +563,7 @@ It is nil also where the prefilter of REGEXP already looks for a string."
   (utf8-syntax nil :type (member nil :word :not-word :space :not-space))
   (ascii-lo 0 :type (unsigned-byte 64))
   (ascii-hi 0 :type (unsigned-byte 64)))
+(declaim (sb-ext:unmuffle-conditions sb-ext:compiler-note))
 
 (defun %build-utf8-syntax-run (regexp line-delim)
   "Detect UTF-8 \\w+, \\W+, \\s+, \\S+ (zero groups) and build a hybrid
@@ -736,6 +769,8 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
 
 ;;; Direct EOL-anchored [cs]*<lit>$ / <lit>$ descriptor (VM/JIT bypass for subst.cl)
 
+;; The 64-bit slots are boxed when read through their accessors.
+(declaim (sb-ext:muffle-conditions sb-ext:compiler-note))
 (defstruct (eol-suffix (:conc-name es-) (:copier nil))
   (lit (make-array 0 :element-type '(unsigned-byte 8)) :type ub8-vector)
   (case-fold nil :type boolean)
@@ -744,6 +779,7 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
   (cs-hi 0 :type (unsigned-byte 64))
   (min-prefix 0 :type fixnum)
   (delim 10 :type (unsigned-byte 8)))
+(declaim (sb-ext:unmuffle-conditions sb-ext:compiler-note))
 
 (defun %extract-eol-prefix-bits (node case-fold utf8 delim)
   "Return ASCII 128-bit mask for positive ASCII-only prefix item NODE, or NIL."
