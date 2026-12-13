@@ -30,6 +30,10 @@
 (deftype growable-vector ()
   "A vector of any objects that has a fill pointer and can be extended."
   '(and (vector t) (not simple-array)))
+
+(deftype growable-u8-vector ()
+  "A vector of bytes that has a fill pointer and can be extended."
+  '(and (vector (unsigned-byte 8)) (not simple-array)))
 (deftype fixnum-vector () '(simple-array fixnum (*)))
 
 (define-condition invalid-regexp (error)

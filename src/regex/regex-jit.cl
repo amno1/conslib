@@ -107,7 +107,8 @@
 
   (defstruct (x64-buf (:conc-name xb-) (:copier nil))
     (bytes (make-array 256 :element-type '(unsigned-byte 8)
-                           :adjustable t :fill-pointer 0))
+                           :adjustable t :fill-pointer 0)
+     :type growable-u8-vector)
     (fixups nil :type list))            ; (patch-offset . label-key)
 
   (declaim (inline xb-pos xb-u8 xb-u32 xb-u64))
@@ -115,18 +116,24 @@
     (fill-pointer (xb-bytes xb)))
 
   (defun xb-u8 (xb b)
+    (declare (type x64-buf xb)
+             (type (signed-byte 64) b))
     (vector-push-extend (logand b #xff) (xb-bytes xb)))
 
   (defun xb-bytes* (xb &rest bs)
     (dolist (b bs) (xb-u8 xb b)))
 
   (defun xb-u32 (xb v)
+    (declare (type x64-buf xb)
+             (type (signed-byte 64) v))
     (xb-u8 xb v)
     (xb-u8 xb (ash v -8))
     (xb-u8 xb (ash v -16))
     (xb-u8 xb (ash v -24)))
 
   (defun xb-u64 (xb v)
+    (declare (type x64-buf xb)
+             (type (unsigned-byte 64) v))
     (xb-u32 xb (ldb (byte 32 0) v))
     (xb-u32 xb (ldb (byte 32 32) v)))
 
