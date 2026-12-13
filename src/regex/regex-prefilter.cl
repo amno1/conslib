@@ -29,6 +29,8 @@
 
 (in-package :cons-rg)
 
+(declaim (optimize (speed 3) (safety 1)))
+
 (defconstant +re-ascii-lut-limit+ 48
   "The largest set of first characters for which an :ascii-lut prefilter is made.")
 
@@ -42,6 +44,7 @@
 (declaim (inline character-frequency))
 (defun character-frequency (code)
   "Return how common byte CODE is; higher is more common, 0 is rare."
+  (declare (type fixnum code))
   (let ((rank (and (< code 128)
                    (position (code-char code) *re-common-characters*))))
     (if rank (- 100 rank) 0)))
@@ -165,6 +168,8 @@ ITEMS are the nodes that the pattern matches in sequence."
 (defun teddy-fill-pos-tables (literals pos case-fold &optional runs)
   "Build widened 128-byte nibble table for byte POS across LITERALS.  They go
 to the eight buckets in turn, or in runs of neighbours if RUNS."
+  (declare (type simple-vector literals)
+           (type fixnum pos))
   (let ((count (length literals))
         (lo (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))
         (hi (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
@@ -215,6 +220,8 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
 
 (declaim (inline code-bits))
 (defun code-bits (codes)
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((set 0))
     (dolist (code codes set)
       (setf set (logior set (ash 1 code))))))
@@ -231,6 +238,8 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
                                          (char-class-p folded class utf8)))))))))
 
 (defun charset-first-set (charset case-fold utf8)
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((set 0)
         (mask (cs-class-mask charset))
         (negated (cs-negated charset)))
@@ -245,6 +254,7 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
             nil)))
 
 (defun char-first-set (code case-fold utf8)
+  (declare (type fixnum code))
   (let ((folded (fold-code code case-fold utf8)))
     (cond (case-fold
            (let ((ascii (unfold-ascii-codes folded)))
@@ -257,6 +267,9 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
            (values (code-bits (list folded)) nil nil)))))
 
 (defun syntax-first-set (class negated utf8)
+  (declare (type fixnum class))
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((set 0))
     (loop for code below 128
           for of-class = (if (= class +sword+)
@@ -289,6 +302,7 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
               nullable (or nullable node-null))))))
 
 (defun first-set (node case-fold utf8)
+  (declare (type cons node))
   (ecase (first node)
     (:char (char-first-set (second node) case-fold utf8))
     (:any (values +all-ascii-bits+ t nil))
@@ -303,7 +317,7 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
     (:repeat
      (multiple-value-bind (set others nullable)
          (first-set (second node) case-fold utf8)
-       (values set others (or nullable (zerop (third node))))))))
+       (values set others (or nullable (eql (third node) 0)))))))
 
 ;;; Prefilter selection
 
@@ -374,10 +388,13 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
     (:set (let ((cs (second node)))
             (and (not (cs-negated cs))
                  (%ascii-only-charset-p cs utf8)
-                 (%fold-ascii-bits (logior (cs-lo cs) (ash (cs-hi cs) 64))
+                 (%fold-ascii-bits (cs-bits cs)
                                    case-fold))))))
 
 (defun %fold-ascii-bits (bits case-fold)
+  (declare (type (unsigned-byte 128) bits))
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (if (not case-fold)
       bits
       (let ((out bits))
@@ -389,6 +406,8 @@ to the eight buckets in turn, or in runs of neighbours if RUNS."
 (defun lead-cs-literal-prefilter (items case-fold utf8 delim)
   "Detect top-level [cs]+ followed immediately by a literal whose first byte is
 disjoint from CS (e.g. [a-z]+=[0-9]+). Returns a :lead-cs-literal prefilter or NIL."
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((cs nil)
         (lead-min 0)
         (rest nil))
@@ -399,10 +418,10 @@ disjoint from CS (e.g. [a-z]+=[0-9]+). Returns a :lead-cs-literal prefilter or N
             (eq (first (first items)) :repeat)
             (consp (second (first items)))
             (eq (first (second (first items))) :set)
-            (>= (third (first items)) 1)
-            (< (fourth (first items)) 0))
+            (>= (repeat-min (first items)) 1)
+            (< (repeat-max (first items)) 0))
        (setf cs (second (second (first items)))
-             lead-min (third (first items))
+             lead-min (repeat-min (first items))
              rest (rest items)))
       ;; BRE [cs][cs]*
       ((and (consp items) (consp (cdr items))
@@ -410,8 +429,8 @@ disjoint from CS (e.g. [a-z]+=[0-9]+). Returns a :lead-cs-literal prefilter or N
             (eq (first (second items)) :repeat)
             (consp (second (second items)))
             (eq (first (second (second items))) :set)
-            (zerop (third (second items)))
-            (< (fourth (second items)) 0)
+            (zerop (repeat-min (second items)))
+            (< (repeat-max (second items)) 0)
             (%charset-equivalent-p (second (first items))
                                    (second (second (second items)))))
        (setf cs (second (first items))
@@ -425,7 +444,7 @@ disjoint from CS (e.g. [a-z]+=[0-9]+). Returns a :lead-cs-literal prefilter or N
              (vec (make-literal codes case-fold utf8)))
         (when (and (plusp (length vec))
                    (not (and case-fold (some (lambda (b) (>= b 128)) vec))))
-          (let* ((raw-bits (logior (cs-lo cs) (ash (cs-hi cs) 64)))
+          (let* ((raw-bits (cs-bits cs))
                  (bits (%fold-ascii-bits raw-bits case-fold))
                  (b0 (aref vec 0)))
             (when (and (plusp bits)
@@ -516,6 +535,8 @@ It is nil also where the prefilter of REGEXP already looks for a string."
 (defun %build-utf8-syntax-run (regexp line-delim)
   "Detect UTF-8 \\w+, \\W+, \\s+, \\S+ (zero groups) and build a hybrid
 AVX-512 ASCII + UTF-8 codepoint CHARSET-RUN descriptor."
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (declare (type compiled-regexp regexp)
            (type (unsigned-byte 8) line-delim))
   (let ((ops (re-ops regexp)))
@@ -557,6 +578,8 @@ AVX-512 ASCII + UTF-8 codepoint CHARSET-RUN descriptor."
 (defun extract-charset-run-spec (regexp)
   "If REGEXP is a pure ASCII-classifiable [charset]+ run with 0 capture groups,
 return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (declare (type compiled-regexp regexp))
   (let ((ops (re-ops regexp))
         (consts (re-consts regexp))
@@ -579,7 +602,7 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
                (cs1 (the re-charset (svref consts a1))))
            (when (and (%charset-equivalent-p cs0 cs1)
                       (%ascii-only-charset-p cs0 utf8))
-             (let ((bits (logior (cs-lo cs0) (ash (cs-hi cs0) 64))))
+             (let ((bits (cs-bits cs0)))
                (values (%fold-ascii-bits bits case-fold) (cs-negated cs0))))))
         ;; Single ASCII byte repetition: a+, ` +`
         ((and (= op0 +re-exactn+) (= op1 +re-skip-charset+))
@@ -590,7 +613,7 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
                       (not (cs-negated cs1))
                       (zerop (length (cs-ranges cs1)))
                       (zerop (cs-class-mask cs1))
-                      (= (logior (cs-lo cs1) (ash (cs-hi cs1) 64))
+                      (= (cs-bits cs1)
                          (ash 1 (aref lit 0))))
              (values (%fold-ascii-bits (ash 1 (aref lit 0)) case-fold) nil))))
         ;; C-locale \w+, \W+, \s+, \S+
@@ -611,6 +634,9 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
 
 (defun %single-ascii-range (bits)
   "If BITS is a single non-empty contiguous range [LO..HI], return (VALUES LO SPAN)."
+  (declare (type (unsigned-byte 128) bits))
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (when (plusp bits)
     (let* ((lo (1- (integer-length (logand bits (- bits)))))
            (hi (1- (integer-length bits)))
@@ -620,6 +646,9 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
 
 (defun %two-ascii-ranges (bits)
   "If BITS is two disjoint contiguous ASCII ranges, return (VALUES LO0 SPAN0 LO1 SPAN1)."
+  (declare (type (unsigned-byte 128) bits))
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (when (plusp bits)
     (let* ((lo0 (1- (integer-length (logand bits (- bits)))))
            (hi0 (loop for k from lo0 below 128
@@ -643,6 +672,9 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
 
 (defun %charset-run-from-bits (bits negated-p line-delim)
   "The CHARSET-RUN of the ASCII BITS, or of the others if NEGATED-P, or nil."
+  (declare (type (unsigned-byte 128) bits))
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (declare (type (unsigned-byte 8) line-delim))
   (progn
     (if (not negated-p)
@@ -687,6 +719,8 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
                               :lut-wide (widen-nibble-luts low high)))))))
 
 (defun %build-syntax-stop-lut (pred)
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((stop-bits 0))
     (dotimes (code 128)
       (unless (funcall pred code nil)
@@ -713,12 +747,14 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
 
 (defun %extract-eol-prefix-bits (node case-fold utf8 delim)
   "Return ASCII 128-bit mask for positive ASCII-only prefix item NODE, or NIL."
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((raw-bits
           (case (first node)
             (:set
              (let ((cs (second node)))
                (when (and (not (cs-negated cs)) (%ascii-only-charset-p cs utf8))
-                 (logior (cs-lo cs) (ash (cs-hi cs) 64)))))
+                 (cs-bits cs))))
             (:char
              (let ((code (the fixnum (second node))))
                (when (< code 128)
@@ -738,6 +774,8 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
 (defun build-eol-suffix (regexp line-delim)
   "Recognize 0-group single-line EOL-anchored patterns: $, <lit>$, [cs]*<lit>$,
 [cs]+<lit>$, [cs][cs]*<lit>$, [cs]+$, [cs]*$. Returns EOL-SUFFIX or NIL."
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (declare (type compiled-regexp regexp)
            (type (unsigned-byte 8) line-delim))
   (when (or (plusp (re-group-count regexp))
@@ -772,8 +810,8 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
             ;; ERE/BRE [cs]*, [cs]+, [cs]{m,}
             ((and (null (rest prefix))
                   (eq (first (first prefix)) :repeat)
-                  (>= (third (first prefix)) 0)
-                  (< (fourth (first prefix)) 0))
+                  (>= (repeat-min (first prefix)) 0)
+                  (< (repeat-max (first prefix)) 0))
              (let ((bits (%extract-eol-prefix-bits (second (first prefix))
                                                    case-fold utf8 line-delim)))
                (when bits
@@ -782,7 +820,7 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
                                   :has-prefix t
                                   :cs-lo (ldb (byte 64 0) bits)
                                   :cs-hi (ldb (byte 64 64) bits)
-                                  :min-prefix (third (first prefix))
+                                  :min-prefix (repeat-min (first prefix))
                                   :delim line-delim))))
             ;; BRE [cs][cs]*
             ((and (= (length prefix) 2)
@@ -790,8 +828,8 @@ return (VALUES ASCII-BITS NEGATED-P), else (VALUES NIL NIL)."
                   (eq (first (second prefix)) :repeat)
                   (consp (second (second prefix)))
                   (eq (first (second (second prefix))) :set)
-                  (zerop (third (second prefix)))
-                  (< (fourth (second prefix)) 0)
+                  (zerop (repeat-min (second prefix)))
+                  (< (repeat-max (second prefix)) 0)
                   (%charset-equivalent-p (second (first prefix))
                                          (second (second (second prefix)))))
              (let ((bits (%extract-eol-prefix-bits (first prefix)

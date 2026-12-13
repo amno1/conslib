@@ -377,7 +377,7 @@ of a word.  Leave a character above 127 to the interpreter in UTF-8."
 
   (defun emit-charset-test (xb cs case-fold labels fail-label)
     "Test byte in EAX against ASCII-only RE-CHARSET CS; jump to FAIL-LABEL on miss."
-    (let* ((raw-bits (logior (cs-lo cs) (ash (cs-hi cs) 64)))
+    (let* ((raw-bits (cs-bits cs))
            (bits (%fold-ascii-bits raw-bits case-fold))
            (lo64 (ldb (byte 64 0) bits))
            (hi64 (ldb (byte 64 64) bits))
@@ -589,7 +589,7 @@ can return -(p + 3) on failure past [cs]+ so callers jump straight to p + 1."
                           (and (= op0 +re-notsyntaxspec+) (= op1 +re-skip-notsyntax+) (= a0 a1))))))
           (when same-loop
             (let* ((skip-pc (1+ pc))
-                   (cs0-bits (%fold-ascii-bits (logior (cs-lo cs0) (ash (cs-hi cs0) 64))
+                   (cs0-bits (%fold-ascii-bits (cs-bits cs0)
                                                case-fold))
                    (after (1+ skip-pc)))
               (loop while (and (< after nops)
@@ -615,7 +615,7 @@ can return -(p + 3) on failure past [cs]+ so callers jump straight to p + 1."
                               (and csa
                                    (zerop (logand cs0-bits
                                                   (%fold-ascii-bits
-                                                   (logior (cs-lo csa) (ash (cs-hi csa) 64))
+                                                   (cs-bits csa)
                                                    case-fold)))))))))
                   (when (and disjoint
                              ;; Ensure RDX (BEG) is dead from AFTER onward.

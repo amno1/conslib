@@ -23,14 +23,16 @@
 
 (in-package :cons-rg)
 
+(declaim (optimize (speed 3) (safety 1)))
+
 (declaim (inline insn))
 (defstruct (insn (:conc-name insn-)
                  (:constructor make-insn (op &optional (a 0) (b 0) (c 0) target))
                  (:copier nil))
-  op
-  (a 0)
-  (b 0)
-  (c 0)
+  (op 0 :type (or fixnum keyword))
+  (a 0 :type fixnum)
+  (b 0 :type fixnum)
+  (c 0 :type fixnum)
   target)
 
 (declaim (inline re-label))
@@ -39,9 +41,29 @@
                      (:copier nil))
   (pos nil))
 
+(deftype adjustable-vector () '(and (vector t) (not simple-array)))
+
+(declaim (inline const-at))
+(defun const-at (consts index)
+  "The constant INDEX of CONSTS, a vector made with a fill pointer."
+  (declare (type adjustable-vector consts)
+           (type fixnum index))
+  (svref (the simple-vector (sb-kernel:%array-data consts)) index))
+
+(declaim (inline repeat-min repeat-max))
+(defun repeat-min (node)
+  "The least count of the :REPEAT syntax NODE."
+  (declare (type cons node))
+  (the (integer 0 #.+re-dup-max+) (third node)))
+
+(defun repeat-max (node)
+  "The greatest count of the :REPEAT syntax NODE, or -1 when it has none."
+  (declare (type cons node))
+  (the (integer -1 #.+re-dup-max+) (fourth node)))
+
 (declaim (inline insn-size))
 (defun insn-size (insn)
-  (1+ (svref *re-opcode-extras* (insn-op insn))))
+  (1+ (the fixnum (svref *re-opcode-extras* (insn-op insn)))))
 
 ;;; AST properties
 
@@ -53,11 +75,11 @@
     (:group (ast-nullable-p (third node)))
     (:seq (every #'ast-nullable-p (rest node)))
     (:alt (some #'ast-nullable-p (rest node)))
-    (:repeat (or (zerop (third node)) (ast-nullable-p (second node))))))
+    (:repeat (or (eql (third node) 0) (ast-nullable-p (second node))))))
 
-(declaim (inline simple-node-p))
 (defun simple-node-p (node &optional (utf8 t))
   "Return true if NODE matches exactly one single-byte/simple character instruction."
+  (declare (type list node))
   (case (first node)
     (:char (or (not utf8) (< (the fixnum (second node)) 128)))
     ((:any :set :syntax :not-syntax) t)
@@ -68,6 +90,9 @@
 
 (defun build-nibble-luts (set)
   "Return two 16-byte tables (LOW HIGH) testing membership of ASCII bytes in SET."
+  (declare (type (unsigned-byte 128) set))
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((low (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))
         (high (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))
     (dotimes (nibble 8)
@@ -80,6 +105,7 @@
 
 (defun widen-nibble-luts (low high)
   "Combine 16-byte LOW and HIGH into a 128-byte kernel table (LOW x4, HIGH x4)."
+  (declare (type ub8-vector low high))
   (let ((wide (make-array 128 :element-type '(unsigned-byte 8) :initial-element 0)))
     (dotimes (i 64 wide)
       (setf (aref wide i) (aref low (logand i 15))
@@ -87,24 +113,38 @@
 
 ;;; Charsets
 
+(defun cs-bits (charset)
+  "The ASCII members of CHARSET as one 128-bit integer."
+  (declare (type re-charset charset))
+  ;; A 128-bit integer is a bignum: the arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (logior (cs-lo charset) (ash (cs-hi charset) 64)))
+
 (declaim (inline charset-ascii-bit-p))
 (defun charset-ascii-bit-p (charset code)
+  (declare (type re-charset charset)
+           (type (integer 0 127) code))
   (if (< code 64)
       (logbitp code (cs-lo charset))
       (logbitp (- code 64) (cs-hi charset))))
 
 (defun charset-in-ranges-p (charset code)
+  (declare (type re-charset charset)
+           (type fixnum code))
   (let ((ranges (cs-ranges charset)))
     (loop for i from 0 below (length ranges) by 2
           thereis (<= (aref ranges i) code (aref ranges (1+ i))))))
 
 (defun charset-in-classes-p (mask code &optional (utf8-p t))
+  (declare (type fixnum mask code))
   (loop for class from 0 to 16
         thereis (and (logbitp class mask)
                      (char-class-p code class utf8-p))))
 
 (defun charset-holds (charset code &optional (utf8-p t))
   "Return true if character CODE is listed in CHARSET, ignoring negation."
+  (declare (type re-charset charset)
+           (type fixnum code))
   (let ((mask (cs-class-mask charset)))
     (cond ((< code 128)
            (charset-ascii-bit-p charset code))
@@ -116,6 +156,8 @@
 (declaim (inline charset-member))
 (defun charset-member (charset code &optional (utf8-p t))
   "Return :YES or :NO for whether CHARSET matches CODE."
+  (declare (type re-charset charset)
+           (type fixnum code))
   (let ((held (charset-holds charset code utf8-p)))
     (if (if (cs-negated charset) (not held) held)
         :yes
@@ -123,6 +165,7 @@
 
 (defun make-single-charset (code)
   "Return a charset that matches only character CODE."
+  (declare (type (unsigned-byte 32) code))
   (let ((charset (make-re-charset)))
     (cond ((< code 64) (setf (cs-lo charset) (ash 1 code)))
           ((< code 128) (setf (cs-hi charset) (ash 1 (- code 64))))
@@ -134,21 +177,25 @@
 (declaim (inline charset-only-bits-p))
 (defun charset-only-bits-p (charset)
   "Return true if CHARSET lists only ASCII characters and no non-ASCII ranges/classes."
+  (declare (type re-charset charset))
   (and (zerop (length (cs-ranges charset)))
        (zerop (cs-class-mask charset))))
 
 (declaim (inline charset-bits-disjoint-p charset-bits-within-p))
 (defun charset-bits-disjoint-p (one other)
+  (declare (type re-charset one other))
   (and (zerop (logand (cs-lo one) (cs-lo other)))
        (zerop (logand (cs-hi one) (cs-hi other)))))
 
 (defun charset-bits-within-p (one other)
   "Return true if all ASCII characters of charset ONE are also in OTHER."
+  (declare (type re-charset one other))
   (and (zerop (logandc2 (cs-lo one) (cs-lo other)))
        (zerop (logandc2 (cs-hi one) (cs-hi other)))))
 
 (defun charsets-exclusive-p (body following)
   "Return true if two charsets are known to have no character in common."
+  (declare (type re-charset body following))
   (let ((body-negated (cs-negated body))
         (following-negated (cs-negated following)))
     (cond ((and body-negated following-negated)
@@ -165,9 +212,12 @@
 
 (defun prepare-charset-skip (charset case-fold utf8)
   "Precompute SIMD skip metadata on CHARSET when its stop condition is ASCII-only."
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (declare (type re-charset charset))
   (when (and (zerop (length (cs-ranges charset)))
              (or (not utf8) (zerop (cs-class-mask charset))))
-    (let ((set (logior (cs-lo charset) (ash (cs-hi charset) 64))))
+    (let ((set (cs-bits charset)))
       (when case-fold
         (dotimes (code 128)
           (when (logbitp code set)
@@ -232,12 +282,18 @@
   (or (failure-jump-op-p op) (eql op +re-counter-loop+)))
 
 (defun insn-target-pos (insn)
-  (label-pos (insn-target insn)))
+  (declare (type insn insn))
+  (the fixnum (label-pos (insn-target insn))))
 
 (defun op-at (insns index)
-  (insn-op (aref insns index)))
+  (declare (type simple-vector insns)
+           (type fixnum index))
+  (insn-op (the insn (aref insns index))))
 
 (defun follow-targets (insns function first second from loop-beg loop-end two-way)
+  (declare (type simple-vector insns)
+           (type function function)
+           (type fixnum first second from loop-beg loop-end))
   (when two-way
     (when (> first second)
       (rotatef first second))
@@ -250,6 +306,9 @@
         (t (values first first second))))
 
 (defun step-jump (insns function p loop-beg loop-end)
+  (declare (type simple-vector insns)
+           (type function function)
+           (type fixnum p loop-beg loop-end))
   (let ((target (insn-target-pos (aref insns p))))
     (cond ((> target p)
            (values target loop-beg loop-end))
@@ -260,6 +319,8 @@
            (follow-targets insns function target loop-end p loop-beg loop-end nil)))))
 
 (defun fork-other-way (insns p target)
+  (declare (type simple-vector insns)
+           (type fixnum p target))
   (let ((next (1+ p)))
     (if (and (failure-jump-op-p (op-at insns p))
              (< next (length insns))
@@ -271,11 +332,16 @@
         next)))
 
 (defun step-fork (insns function p loop-beg loop-end)
+  (declare (type simple-vector insns)
+           (type function function)
+           (type fixnum p loop-beg loop-end))
   (let ((target (insn-target-pos (aref insns p))))
     (follow-targets insns function target (fork-other-way insns p target)
                     p loop-beg loop-end t)))
 
 (defun after-counter-reset (insns p)
+  (declare (type simple-vector insns)
+           (type fixnum p))
   (let ((reset (aref insns p))
         (next (and (< (1+ p) (length insns)) (aref insns (1+ p)))))
     (if (and next
@@ -286,6 +352,9 @@
         (1+ p))))
 
 (defun walk-step (insns function p loop-beg loop-end)
+  (declare (type simple-vector insns)
+           (type function function)
+           (type fixnum p loop-beg loop-end))
   (let ((op (op-at insns p)))
     (cond ((consuming-op-p op)
            (if (funcall function p) :true :fail))
@@ -311,6 +380,9 @@
            (error "Impossible instruction in a regexp: ~S" op)))))
 
 (defun walk-firstchars (insns function p loop-beg loop-end)
+  (declare (type simple-vector insns)
+           (type function function)
+           (type fixnum p loop-beg loop-end))
   (loop
     (cond ((= p (length insns)) (return nil))
           ((= p loop-end) (return t))
@@ -326,6 +398,8 @@
 
 (declaim (inline forall-firstchar))
 (defun forall-firstchar (insns start function)
+  (declare (type simple-vector insns)
+           (type fixnum start))
   (walk-firstchars insns function start -1 (1+ (length insns))))
 
 ;;; Non-backtracking loop elimination
@@ -333,20 +407,22 @@
 (defstruct (loop-body (:conc-name body-)
                       (:constructor make-loop-body (op a char set))
                       (:copier nil))
-  op
-  a
-  char
-  set
+  (op 0 :type (or fixnum keyword))
+  (a 0 :type fixnum)
+  (char nil :type (or null (unsigned-byte 8)))
+  (set nil :type (or null re-charset))
   (unconstrained t))
 
 (defun describe-loop-body (insn consts)
+  (declare (type insn insn)
+           (type adjustable-vector consts))
   (let ((op (insn-op insn))
         (a (insn-a insn)))
     (make-loop-body op a
                     (and (eql op +re-exactn+)
-                         (= (length (the ub8-vector (aref consts a))) 1)
-                         (aref (the ub8-vector (aref consts a)) 0))
-                    (and (eql op +re-charset+) (aref consts a)))))
+                         (= (length (the ub8-vector (const-at consts a))) 1)
+                         (aref (the ub8-vector (const-at consts a)) 0))
+                    (and (eql op +re-charset+) (const-at consts a)))))
 
 (declaim (inline constrain syntax-body-p))
 (defun constrain (body excluded)
@@ -355,11 +431,15 @@
   excluded)
 
 (defun syntax-body-p (body op class)
+  (declare (type loop-body body)
+           (type fixnum class))
   (and (eql (body-op body) op)
        (= (body-a body) class)))
 
 (declaim (inline excludes-char-p))
 (defun excludes-char-p (body code)
+  (declare (type loop-body body)
+           (type fixnum code))
   (cond ((body-char body) (/= code (body-char body)))
         ((body-set body) (eq (charset-member (body-set body) code) :no))
         ((eql (body-op body) +re-anychar+) (= code 10))
@@ -367,12 +447,15 @@
 
 (declaim (inline excludes-charset-p))
 (defun excludes-charset-p (body following)
+  (declare (type loop-body body)
+           (type re-charset following))
   (cond ((body-char body) (eq (charset-member following (body-char body)) :no))
         ((body-set body) (charsets-exclusive-p (body-set body) following))
         (t nil)))
 
 (declaim (inline excludes-word-edge-p))
 (defun excludes-word-edge-p (body op)
+  (declare (type loop-body body))
   (cond ((eql op +re-wordbeg+)
          (syntax-body-p body +re-notsyntaxspec+ +sword+))
         ((eql op +re-wordend+)
@@ -380,15 +463,18 @@
         (t nil)))
 
 (defun excludes-insn-p (body insn consts &optional multiline)
+  (declare (type loop-body body)
+           (type insn insn)
+           (type adjustable-vector consts))
   (let ((op (insn-op insn))
         (a (insn-a insn)))
     (cond ((eql op +re-succeed+) (body-unconstrained body))
           ((eql op +re-exactn+)
-           (let ((lit (the ub8-vector (aref consts a))))
+           (let ((lit (the ub8-vector (const-at consts a))))
              (and (plusp (length lit))
                   (< (aref lit 0) 128)
                   (excludes-char-p body (aref lit 0)))))
-          ((eql op +re-charset+) (excludes-charset-p body (aref consts a)))
+          ((eql op +re-charset+) (excludes-charset-p body (const-at consts a)))
           ((eql op +re-syntaxspec+) (syntax-body-p body +re-notsyntaxspec+ a))
           ((eql op +re-notsyntaxspec+) (syntax-body-p body +re-syntaxspec+ a))
           ((eql op +re-endline+)
@@ -402,6 +488,9 @@
           (t nil))))
 
 (defun mutually-exclusive-p (insns body-index exit-pos consts &optional multiline)
+  (declare (type simple-vector insns)
+           (type adjustable-vector consts)
+           (type fixnum body-index exit-pos))
   (let ((body (describe-loop-body (aref insns body-index) consts)))
     (forall-firstchar insns exit-pos
                       (lambda (index)
@@ -414,8 +503,10 @@
                          (:copier nil))
   (case-fold nil :type boolean)
   (utf8 t :type boolean)
-  (insns (make-array 64 :adjustable t :fill-pointer 0))
-  (consts (make-array 16 :adjustable t :fill-pointer 0))
+  (insns (make-array 64 :adjustable t :fill-pointer 0)
+   :type adjustable-vector)
+  (consts (make-array 16 :adjustable t :fill-pointer 0)
+   :type adjustable-vector)
   (counters 0 :type fixnum)
   (smart '()))
 
@@ -463,6 +554,7 @@
     (place-label builder exit)))
 
 (defun emit-group (builder number body)
+  (declare (type fixnum number))
   (let ((kept (<= number +re-max-regnum+)))
     (when kept
       (emit builder +re-start-memory+ number))
@@ -531,6 +623,8 @@
     (place-label builder exit)))
 
 (defun emit-interval (builder body minimum maximum)
+  (declare (type (integer 0 #.+re-dup-max+) minimum)
+           (type (integer -1 #.+re-dup-max+) maximum))
   (cond ((and (= minimum 0) (= maximum -1))
          (emit-star builder +re-on-failure-jump-loop+ body))
         ((and (= minimum 0) (= maximum 1))
@@ -539,6 +633,8 @@
          (emit-counted-loop builder body minimum maximum))))
 
 (defun emit-repeat (builder body minimum maximum greedy style)
+  (declare (type (integer 0 #.+re-dup-max+) minimum)
+           (type (integer -1 #.+re-dup-max+) maximum))
   (ecase style
     (:simple (emit-simple-repeat builder body (= minimum 0) (= maximum -1) greedy))
     (:interval (emit-interval builder body minimum maximum))))
@@ -575,6 +671,9 @@
 ;;; Smart loop resolution
 
 (defun decide-smart-loop (insns index consts &optional multiline)
+  (declare (type simple-vector insns)
+           (type fixnum index)
+           (type adjustable-vector consts))
   (let ((insn (aref insns index)))
     (setf (insn-op insn)
           (if (mutually-exclusive-p insns (1+ index) (insn-target-pos insn) consts multiline)
@@ -582,12 +681,14 @@
               +re-on-failure-jump+))))
 
 (defun skip-instruction (body consts case-fold utf8)
+  (declare (type insn body)
+           (type adjustable-vector consts))
   (let ((op (insn-op body))
         (a (insn-a body)))
     (cond ((eql op +re-anychar+) (values +re-skip-anychar+ 0))
           ((eql op +re-charset+) (values +re-skip-charset+ a))
           ((eql op +re-exactn+)
-           (let* ((lit (the ub8-vector (aref consts a)))
+           (let* ((lit (the ub8-vector (const-at consts a)))
                   (cs (make-single-charset (aref lit 0))))
              (prepare-charset-skip cs case-fold utf8)
              (values +re-skip-charset+ (vector-push-extend cs consts))))
@@ -596,6 +697,9 @@
           (t (error "A loop over what is no character: ~S" op)))))
 
 (defun make-skip-loop (insns index consts case-fold utf8)
+  (declare (type simple-vector insns)
+           (type fixnum index)
+           (type adjustable-vector consts))
   (let ((insn (aref insns index))
         (body (aref insns (1+ index)))
         (jump (aref insns (+ index 2))))
@@ -607,6 +711,9 @@
             (insn-op jump) :deleted))))
 
 (defun resolve-smart-loops (insns consts smart case-fold utf8 &optional multiline)
+  (declare (type simple-vector insns)
+           (type adjustable-vector consts)
+           (type list smart))
   (dolist (index smart)
     (decide-smart-loop insns index consts multiline))
   (dolist (index smart)
@@ -617,19 +724,21 @@
   (let ((builder (make-code-builder case-fold utf8)))
     (emit-node builder ast)
     (emit builder +re-succeed+)
-    (resolve-smart-loops (builder-insns builder)
-                         (builder-consts builder)
-                         (builder-smart builder)
-                         case-fold
-                         utf8
-                         multiline)
-    (values (builder-insns builder)
-            (builder-consts builder)
-            (builder-counters builder))))
+    (let ((insns (coerce (builder-insns builder) 'simple-vector)))
+      (resolve-smart-loops insns
+                           (builder-consts builder)
+                           (builder-smart builder)
+                           case-fold
+                           utf8
+                           multiline)
+      (values insns
+              (builder-consts builder)
+              (builder-counters builder)))))
 
 ;;; Word assembly
 
 (defun instruction-addresses (insns)
+  (declare (type simple-vector insns))
   (let ((addresses (make-array (1+ (length insns)) :element-type 'fixnum))
         (total 0))
     (dotimes (i (length insns))
@@ -641,12 +750,19 @@
 
 (declaim (inline jump-distance u32))
 (defun jump-distance (insn at addresses)
+  (declare (type insn insn)
+           (type fixnum at)
+           (type fixnum-vector addresses))
   (- (aref addresses (insn-target-pos insn)) at))
 
 (defun u32 (number)
   (logand number #xffffffff))
 
 (defun write-insn (insn words at addresses)
+  (declare (type insn insn)
+           (type u32-vector words)
+           (type fixnum at)
+           (type fixnum-vector addresses))
   (let ((op (insn-op insn)))
     (setf (aref words at)
           (re-word op (if (eq (svref *re-opcode-kinds* op) :jump)
@@ -660,6 +776,7 @@
            (setf (aref words (+ at 1)) (u32 (jump-distance insn at addresses)))))))
 
 (defun assemble-code (insns)
+  (declare (type simple-vector insns))
   (let* ((addresses (instruction-addresses insns))
          (words (make-array (aref addresses (length insns))
                             :element-type '(unsigned-byte 32) :initial-element 0)))
@@ -680,10 +797,10 @@
            (type (unsigned-byte 8) byte))
   (let ((code (fold-code byte case-fold utf8)))
     (case (first node)
-      (:char (= code (fold-code (second node) case-fold utf8)))
+      (:char (= code (fold-code (the fixnum (second node)) case-fold utf8)))
       (:any (/= byte 10))
       (:set (eq (charset-member (second node) code utf8) :yes))
-      (:syntax (if (= (second node) +sword+)
+      (:syntax (if (eql (second node) +sword+)
                    (word-code-p byte nil)
                    (space-code-p byte nil))))))
 
