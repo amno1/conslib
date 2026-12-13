@@ -88,6 +88,9 @@
            (not (and v (plusp (length v)))))))
 
   (defun %make-static-ascii-charset (pred negated)
+    (declare (type function pred))
+    ;; The sets are 128-bit integers: their arithmetic is out of line.
+    (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
     (let ((lo 0) (hi 0))
       (dotimes (c 128)
         (when (funcall pred c)
@@ -162,12 +165,16 @@
     (xb-u32 xb 0))
 
   (defun xb-patch (xb label-table)
+    (declare (type x64-buf xb)
+             (type hash-table label-table))
     (let ((buf (xb-bytes xb)))
       (dolist (fx (xb-fixups xb))
         (let* ((at (car fx))
                (target (or (gethash (cdr fx) label-table)
                            (error "Unresolved JIT label: ~S" (cdr fx))))
                (rel (- target (+ at 4))))
+          (declare (type (unsigned-byte 32) at target)
+                   (type (signed-byte 40) rel))
           (setf (aref buf at)       (logand rel #xff)
                 (aref buf (+ at 1)) (logand (ash rel -8) #xff)
                 (aref buf (+ at 2)) (logand (ash rel -16) #xff)
@@ -176,6 +183,8 @@
   ;;; Low-level emitters (rdi=sap, rsi=pos, rdx=beg, rcx=end, r8=stop, r9=regs)
 
   (defun emit-check-avail (xb need fail-label)
+    (declare (type x64-buf xb)
+             (type (unsigned-byte 24) need))
     (cond
       ((= need 1)
        ;; cmp rsi, r8 ; jae fail
@@ -250,6 +259,9 @@
     "Move RSI to the first BYTE at or after it, or to R8, sixteen at a time.
 
 Sixteen bytes are read past R8 too, where they stay in the page."
+    (declare (type x64-buf xb)
+             (type (unsigned-byte 8) byte)
+             (type hash-table labels))
     (let ((top (gensym "SB"))
           (found (gensym "SBF"))
           (single (gensym "SBS"))
@@ -331,6 +343,9 @@ of a word.  Leave a character above 127 to the interpreter in UTF-8."
 
   (defun emit-word-edge (xb op utf8 labels fail)
     "Emit the test of the opcode OP for a word boundary, start or end."
+    (declare (type x64-buf xb)
+             (type fixnum op)
+             (type hash-table labels))
     (let ((ok (gensym "WE")))
       (cond ((= op +re-wordbound+)
              (emit-word-boundary xb utf8 labels ok fail))
@@ -356,6 +371,9 @@ of a word.  Leave a character above 127 to the interpreter in UTF-8."
 
   (defun emit-backref (xb group labels fail)
     "Match again the bytes that GROUP holds, or jump to FAIL."
+    (declare (type x64-buf xb)
+             (type (unsigned-byte 24) group)
+             (type hash-table labels))
     (let ((top (gensym "BR"))
           (done (gensym "BR")))
       ;; mov rax, [r9+first] ; mov r10, [r9+last] ; sar rax, 1 ; sar r10, 1
@@ -384,6 +402,11 @@ of a word.  Leave a character above 127 to the interpreter in UTF-8."
 
   (defun emit-charset-test (xb cs case-fold labels fail-label)
     "Test byte in EAX against ASCII-only RE-CHARSET CS; jump to FAIL-LABEL on miss."
+    (declare (type x64-buf xb)
+             (type re-charset cs)
+             (type hash-table labels))
+    ;; The sets are 128-bit integers: their arithmetic is out of line.
+    (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
     (let* ((raw-bits (cs-bits cs))
            (bits (%fold-ascii-bits raw-bits case-fold))
            (lo64 (ldb (byte 64 0) bits))
@@ -393,6 +416,7 @@ of a word.  Leave a character above 127 to the interpreter in UTF-8."
            (ok-lbl (gensym "OK")))
       (multiple-value-bind (rlo rspan)
           (unless neg (%single-ascii-range bits))
+        (declare (type (or null (unsigned-byte 7)) rlo rspan))
         (cond
           (rlo
            (when (plusp rlo)
@@ -446,6 +470,8 @@ of a word.  Leave a character above 127 to the interpreter in UTF-8."
     "True if the bits of CS decide any byte the opcode OP may find.
 
 Else the set may hold a character that a byte above 127 begins."
+    (declare (type fixnum op)
+             (type re-charset cs))
     (if (or (= op +re-charset+) (= op +re-skip-charset+))
         (and (%ascii-only-charset-p cs utf8)
              (not (and utf8 (cs-negated cs))))
@@ -465,6 +491,8 @@ Leave the match to the interpreter where the bits do not decide the byte."
 
   (defun emit-store-reg (xb slot)
     "Store SBCL-tagged fixnum RSI into registers[SLOT] at [r9 + 8*slot]."
+    (declare (type x64-buf xb)
+             (type (unsigned-byte 24) slot))
     (xb-bytes* xb #x49 #x89 #xf2)
     (when (plusp sb-vm:n-fixnum-tag-bits)
       (xb-bytes* xb #x49 #xc1 #xe2 sb-vm:n-fixnum-tag-bits))
@@ -473,6 +501,9 @@ Leave the match to the interpreter where the bits do not decide the byte."
 
   (defun emit-save-reg-undo (xb regnum labels)
     "Push register-undo frame when a backtrack choice is active (rsp < rbx)."
+    (declare (type x64-buf xb)
+             (type (unsigned-byte 24) regnum)
+             (type hash-table labels))
     (let ((skip (gensym "SRU"))
           (slot (* 2 regnum)))
       ;; cmp rsp, rbx ; jae skip
@@ -491,6 +522,9 @@ Leave the match to the interpreter where the bits do not decide the byte."
 
   (defun emit-save-counter-undo (xb cnum labels)
     "Push counter-undo frame when a backtrack choice is active (rsp < rbx)."
+    (declare (type x64-buf xb)
+             (type (unsigned-byte 24) cnum)
+             (type hash-table labels))
     (let ((skip (gensym "SCU")))
       (xb-bytes* xb #x48 #x39 #xdc)
       (xb-jcc32 xb #x83 skip)
@@ -560,11 +594,14 @@ Leave the match to the interpreter where the bits do not decide the byte."
       (values t has-bt)))
 
   (defun %jit-syntax-cs (class negated)
+    (declare (type fixnum class))
     (if (= class +sword+)
         (if negated *jit-ascii-notword-cs* *jit-ascii-word-cs*)
         (if negated *jit-ascii-notspace-cs* *jit-ascii-space-cs*)))
 
   (defun %jit-pos-ascii-cs (op a consts utf8)
+    (declare (type fixnum op a)
+             (type simple-vector consts))
     (let ((cs (cond ((= op +re-charset+) (the re-charset (svref consts a)))
                     ((and (not utf8) (= op +re-syntaxspec+)) (%jit-syntax-cs a nil))
                     ((and (not utf8) (= op +re-notsyntaxspec+)) (%jit-syntax-cs a t))
@@ -575,6 +612,11 @@ Leave the match to the interpreter where the bits do not decide the byte."
   (defun %jit-fail-skip-pc (ops consts nops utf8 case-fold)
     "Return index of leading skip-* opcode when deterministic P = [cs]+ <disjoint>
 can return -(p + 3) on failure past [cs]+ so callers jump straight to p + 1."
+    (declare (type u32-vector ops)
+             (type simple-vector consts)
+             (type fixnum nops))
+    ;; The sets are 128-bit integers: their arithmetic is out of line.
+    (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
     (let ((pc 0))
       (loop while (and (< pc nops)
                        (let ((op (re-word-op (aref ops pc))))
@@ -640,6 +682,9 @@ can return -(p + 3) on failure past [cs]+ so callers jump straight to p + 1."
 
   (defun %jit-needed-byte (ops consts pc case-fold)
     "The byte the code at PC must take first, or nil if there may be another way."
+    (declare (type u32-vector ops)
+             (type simple-vector consts)
+             (type fixnum pc))
     (let ((nops (length ops)))
       (loop while (< pc nops)
             for word = (aref ops pc)
