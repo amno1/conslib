@@ -24,6 +24,8 @@
 
 (in-package :cons-rg)
 
+(declaim (optimize (speed 3) (safety 1)))
+
 (defconstant +vm-stack-size+ 256)
 (defconstant +vm-stack-limit+ (ash 1 24))
 (defconstant +vm-small-counters+ 16)
@@ -209,7 +211,8 @@ be told apart by instruction and position."
                   (error "Stack overflow in regexp matcher"))
                 (let* ((kept *kept-stack*)
                        (bigger
-                         (if (and kept (> (length (car kept)) (length stack)))
+                         (if (and kept (> (length (the fixnum-vector (car kept)))
+                                          (length stack)))
                              (car kept)
                              (make-array (* 2 (length stack))
                                          :element-type 'fixnum
@@ -255,7 +258,7 @@ be told apart by instruction and position."
                          (setf frame (aref stack frame)))))
             (triedp ()
               ;; was the choice of this instruction at this position taken
-              (let ((key (+ (* (- pos start) (length ops)) pc))
+              (let ((key (+ (the fixnum (* (- pos start) (length ops))) pc))
                     (bits memo))
                 (declare (type fixnum key)
                          (type simple-bit-vector bits))
@@ -725,21 +728,22 @@ Returns the exclusive match end position, or -1."
          (let* ((literal (the ub8-vector (pf-lit required)))
                 (to (- (1+ stop) (length literal))))
            (or (>= low to)
-               (< (simd-find-pf-literal-sap-forward
-                   sap low to literal (pf-rare-a required)
-                   (pf-rare-b required) (pf-case-fold required))
+               (< (the fixnum
+                       (simd-find-pf-literal-sap-forward
+                        sap low to literal (pf-rare-a required)
+                        (pf-rare-b required) (pf-case-fold required)))
                   0))))))
 
 (defun plain-string-p (regexp)
   "True if REGEXP matches one string and nothing else."
   (declare (type compiled-regexp regexp))
-  (let ((ops (loop with ops = (re-ops regexp)
-                   with pc = 0
+  (let ((ops (loop with ops of-type u32-vector = (re-ops regexp)
+                   with pc of-type fixnum = 0
                    while (< pc (length ops))
-                   for op = (re-word-op (aref ops pc))
+                   for op of-type fixnum = (re-word-op (aref ops pc))
                    unless (= op +re-no-op+)
                      collect op
-                   do (incf pc (1+ (svref *re-opcode-extras* op))))))
+                   do (incf pc (1+ (the fixnum (svref *re-opcode-extras* op)))))))
     (equal ops (list +re-exactn+ +re-succeed+))))
 
 (declaim (inline required-string-p))
@@ -765,18 +769,20 @@ such string."
                  (re-required regexp))))
     (cond ((not pf) nil)
           ((eq kind :teddy)
-           (let ((found (simd-find-teddy-sap-forward
-                         sap from stop (pf-lit pf) (pf-teddy-wide0 pf)
-                         (pf-teddy-wide1 pf) (pf-teddy-min-len pf)
-                         (pf-case-fold pf))))
+           (let ((found (the fixnum
+                             (simd-find-teddy-sap-forward
+                              sap from stop (pf-lit pf) (pf-teddy-wide0 pf)
+                              (pf-teddy-wide1 pf) (pf-teddy-min-len pf)
+                              (pf-case-fold pf)))))
              (if (< found 0) stop found)))
           (t
            (let* ((literal (the ub8-vector (pf-lit pf)))
                   (to (- (1+ stop) (length literal)))
                   (found (if (< from to)
-                             (simd-find-pf-literal-sap-forward
-                              sap from to literal (pf-rare-a pf) (pf-rare-b pf)
-                              (pf-case-fold pf))
+                             (the fixnum
+                                  (simd-find-pf-literal-sap-forward
+                                   sap from to literal (pf-rare-a pf)
+                                   (pf-rare-b pf) (pf-case-fold pf)))
                              -1)))
              (declare (type fixnum to found))
              (if (< found 0) stop found))))))

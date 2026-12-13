@@ -17,11 +17,18 @@
 
 (in-package :cons-rg)
 
+(declaim (optimize (speed 3) (safety 1)))
+
 (declaim (inline word-offset-target))
 (defun word-offset-target (ops at n)
+  (declare (type u32-vector ops)
+           (type fixnum at n))
   (+ at (re-signed-32 (aref ops (+ at n)))))
 
 (defun instruction-operands (ops consts at)
+  (declare (type u32-vector ops)
+           (type simple-vector consts)
+           (type fixnum at))
   (let* ((word (aref ops at))
          (op (re-word-op word))
          (operand (re-word-operand word)))
@@ -40,19 +47,21 @@
              (:jump (list (+ at operand))))))))
 
 (defun regexp-instructions (regexp)
-  (loop with ops = (re-ops regexp)
-        with consts = (re-consts regexp)
-        with at = 0
+  (declare (type compiled-regexp regexp))
+  (loop with ops of-type u32-vector = (re-ops regexp)
+        with consts of-type simple-vector = (re-consts regexp)
+        with at of-type fixnum = 0
         while (< at (length ops))
-        for op = (re-word-op (aref ops at))
+        for op of-type fixnum = (re-word-op (aref ops at))
         collect (list* at
                        (svref *re-opcode-names* op)
                        (instruction-operands ops consts at))
-        do (incf at (1+ (svref *re-opcode-extras* op)))))
+        do (incf at (1+ (the fixnum (svref *re-opcode-extras* op))))))
 
 ;;; Charsets
 
 (defun write-charset-char (code out)
+  (declare (type fixnum code))
   (if (<= 32 code 126)
       (write-char (code-char code) out)
       (let ((ch (and (>= code 128) (code-char code))))
@@ -61,6 +70,7 @@
             (format out "\\x~X" code)))))
 
 (defun write-charset-range (first last out)
+  (declare (type fixnum first last))
   (write-charset-char first out)
   (when (> last (1+ first))
     (write-char #\- out))
@@ -68,11 +78,14 @@
     (write-charset-char last out)))
 
 (defun ascii-run-end (charset first)
+  (declare (type re-charset charset)
+           (type fixnum first))
   (loop for code from first below 127
         while (charset-ascii-bit-p charset (1+ code))
         finally (return code)))
 
 (defun write-charset-ascii (charset out)
+  (declare (type re-charset charset))
   (loop with code = 0
         while (< code 128)
         do (if (charset-ascii-bit-p charset code)
