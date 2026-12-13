@@ -35,10 +35,10 @@
 (defstruct (nfa (:copier nil))
   "States by number.  KINDS holds :byte, :split, :assert or :match; ARGS the
 byte set or the assertion; NEXT and OTHER the states that follow."
-  (kinds (make-array 64 :adjustable t :fill-pointer 0) :type vector)
-  (args (make-array 64 :adjustable t :fill-pointer 0) :type vector)
-  (next (make-array 64 :adjustable t :fill-pointer 0) :type vector)
-  (other (make-array 64 :adjustable t :fill-pointer 0) :type vector)
+  (kinds (make-array 64 :adjustable t :fill-pointer 0) :type growable-vector)
+  (args (make-array 64 :adjustable t :fill-pointer 0) :type growable-vector)
+  (next (make-array 64 :adjustable t :fill-pointer 0) :type growable-vector)
+  (other (make-array 64 :adjustable t :fill-pointer 0) :type growable-vector)
   (case-fold nil :type boolean)
   (utf8 t :type boolean)
   ;; the automaton reads from right to left
@@ -85,6 +85,7 @@ character that is not ASCII."
   (declare (type function ascii))
   (let ((one (%nfa-state nfa :byte
                          (%byte-set (lambda (byte)
+                                      (declare (type (unsigned-byte 8) byte))
                                       (and (< byte 128) (/= byte 10)
                                            (funcall ascii byte))))
                          next)))
@@ -94,7 +95,7 @@ character that is not ASCII."
 
 (defun %folds (nfa code)
   "The ASCII codes that CODE stands for, given the case folding of NFA."
-  (declare (type fixnum code))
+  (declare (type (integer 0 127) code))
   (if (nfa-case-fold nfa)
       (list code (char-code (char-upcase (code-char code)))
             (char-code (char-downcase (code-char code))))
@@ -107,15 +108,17 @@ character that is not ASCII."
          (let ((codes (%folds nfa code)))
            ;; some characters that are not ASCII fold to ASCII letters
            (%character nfa
-                       (lambda (byte) (member byte codes))
+                       (lambda (byte)
+                         (declare (type (unsigned-byte 8) byte))
+                         (member byte codes))
                        (and (nfa-case-fold nfa)
                             (alpha-char-p (code-char code)))
                        next)))
         ((nfa-case-fold nfa) (%high-run nfa next))
         (t (loop with bytes = (code-to-utf8-bytes code (nfa-utf8 nfa))
                  for byte in (if (nfa-backward nfa)
-                                 (coerce bytes 'list)
-                                 (reverse (coerce bytes 'list)))
+                                 bytes
+                                 (reverse bytes))
                  do (setf next (%bytes nfa byte byte next))
                  finally (return next)))))
 
