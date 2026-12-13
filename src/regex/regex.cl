@@ -29,6 +29,8 @@
 
 (in-package :cons-rg)
 
+(declaim (optimize (speed 3) (safety 1)))
+
 ;;; Opcodes
 
 (defmacro define-re-opcodes (&rest specs)
@@ -240,6 +242,7 @@ number of extra words of an opcode."
 
 ;;; Charsets
 
+(declaim (inline make-re-charset))
 (defstruct (re-charset (:conc-name cs-)
                        (:copier nil))
   (lo 0 :type (unsigned-byte 64))       ; characters 0..63

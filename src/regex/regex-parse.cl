@@ -29,6 +29,8 @@
 
 (in-package :cons-rg)
 
+(declaim (optimize (speed 3) (safety 1)))
+
 (defconstant +re-dup-max+ #xffff
   "The largest repetition count that interval quantifiers accept.")
 
@@ -40,12 +42,14 @@
   (error 'invalid-regexp :message message))
 
 (defun pattern-codes (pattern &optional (utf8-p t))
-  "Return the character codes of PATTERN (string or UB8-VECTOR) as a simple-vector."
+  "Return the character codes of PATTERN (string or UB8-VECTOR) as a U32-VECTOR."
   (etypecase pattern
     (string
-     (let ((codes (make-array (length pattern))))
-       (dotimes (i (length pattern) codes)
-         (setf (svref codes i) (char-code (char pattern i))))))
+     (let* ((chars (coerce pattern 'simple-string))
+            (codes (make-array (length chars) :element-type '(unsigned-byte 32))))
+       (declare (type simple-string chars))
+       (dotimes (i (length chars) codes)
+         (setf (aref codes i) (char-code (char chars i))))))
     (ub8-vector
      (if utf8-p
          (sb-sys:with-pinned-objects (pattern)
@@ -57,20 +61,29 @@
                    do (multiple-value-bind (cp next) (utf8-decode-sap sap pos len)
                         (push cp out)
                         (setf pos next)))
-             (coerce (nreverse out) 'simple-vector)))
-         (let ((codes (make-array (length pattern))))
+             (coerce (nreverse out) 'u32-vector)))
+         (let ((codes (make-array (length pattern)
+                                  :element-type '(unsigned-byte 32))))
            (dotimes (i (length pattern) codes)
-             (setf (svref codes i) (aref pattern i))))))))
+             (setf (aref codes i) (aref pattern i))))))))
 
 (defun normalize-ranges (ranges)
   "Return RANGES as a sorted vector of pairs, with overlapping ranges merged.
 RANGES is a list of conses (FIRST . LAST) of character codes."
-  (let ((sorted (sort (copy-list ranges) #'< :key #'car))
+  (declare (type list ranges))
+  (let ((sorted (sort (copy-list ranges) #'<
+                      :key (lambda (range)
+                             (the (unsigned-byte 32) (car range)))))
         (merged '()))
     (dolist (range sorted)
-      (if (and merged (<= (car range) (1+ (cdr (first merged)))))
-          (setf (cdr (first merged)) (max (cdr (first merged)) (cdr range)))
-          (push (cons (car range) (cdr range)) merged)))
+      (let ((first (car range))
+            (last (cdr range)))
+        (declare (type (unsigned-byte 32) first last))
+        (if (and merged
+                 (<= first (1+ (the (unsigned-byte 32) (cdr (first merged))))))
+            (setf (cdr (first merged))
+                  (max (the (unsigned-byte 32) (cdr (first merged))) last))
+            (push (cons first last) merged))))
     (let ((vector (make-array (* 2 (length merged)) :element-type 'fixnum))
           (i 0))
       (dolist (range (nreverse merged) vector)
@@ -84,7 +97,7 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
                       (:constructor make-re-parser
                           (pattern end dialect case-fold posix utf8))
                       (:copier nil))
-  (pattern #() :type simple-vector)
+  (pattern (make-array 0 :element-type '(unsigned-byte 32)) :type u32-vector)
   (pos 0 :type fixnum)
   (end 0 :type fixnum)
   (dialect :bre :type (member :bre :ere))
@@ -105,7 +118,7 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
 (defun rp-ref (parser i)
   "Return the character code at index I of the pattern, or 0 outside it."
   (if (< -1 i (rp-end parser))
-      (svref (rp-pattern parser) i)
+      (aref (rp-pattern parser) i)
       0))
 
 (defun rp-at-end-p (parser)
@@ -114,7 +127,7 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
 (defun rp-fetch (parser)
   (when (rp-at-end-p parser)
     (re-error "Premature end of regular expression"))
-  (prog1 (svref (rp-pattern parser) (rp-pos parser))
+  (prog1 (aref (rp-pattern parser) (rp-pos parser))
     (incf (rp-pos parser))))
 
 (defun rp-skip (parser)
@@ -150,12 +163,15 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
   (rp-start-alternative parser))
 
 (defun rp-group-open-p (parser regnum)
+  (declare (type fixnum regnum))
   (loop for frame in (rp-open-groups parser)
-        thereis (= (first frame) regnum)))
+        thereis (eql (first frame) regnum)))
 
 ;;; Anchors (^ and $)
 
 (defun odd-backslashes-before-p (parser at)
+  (declare (type re-parser parser)
+           (type fixnum at))
   (let ((start at))
     (loop while (and (> at 0) (= (rp-ref parser (1- at)) 92))
           do (decf at))
@@ -198,6 +214,8 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
 ;;; Postfix quantifiers (*, +, ?)
 
 (defun parse-postfix (parser code)
+  (declare (type re-parser parser)
+           (type (unsigned-byte 32) code))
   (unless (rp-repeatable parser)
     (if (rp-ere-p parser)
         (re-error "Invalid preceding regular expression")
@@ -213,29 +231,40 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
 
 ;;; Bracket expressions
 
+(declaim (inline make-set-builder))
 (defstruct (set-builder (:conc-name sb-set-)
                         (:constructor make-set-builder (case-fold utf8))
                         (:copier nil))
   (case-fold nil :type boolean)
   (utf8 t :type boolean)
-  (lo 0 :type (unsigned-byte 64))
-  (hi 0 :type (unsigned-byte 64))
+  ;; characters 0..63, and 64..127
+  (bits (make-array 2 :element-type '(unsigned-byte 64) :initial-element 0)
+   :type (simple-array (unsigned-byte 64) (2)))
   (ranges '())
   (class-mask 0 :type fixnum))
 
 (declaim (inline set-translate set-bit))
 (defun set-translate (set code)
+  (declare (type set-builder set)
+           (type (unsigned-byte 32) code))
   (fold-code code (sb-set-case-fold set) (sb-set-utf8 set)))
 
 (defun set-bit (set code)
+  (declare (type set-builder set)
+           (type (integer 0 127) code))
   (if (< code 64)
-      (setf (sb-set-lo set) (logior (sb-set-lo set) (ash 1 code)))
-      (setf (sb-set-hi set) (logior (sb-set-hi set) (ash 1 (- code 64))))))
+      (setf (aref (sb-set-bits set) 0)
+            (logior (aref (sb-set-bits set) 0) (ash 1 code)))
+      (setf (aref (sb-set-bits set) 1)
+            (logior (aref (sb-set-bits set) 1) (ash 1 (- code 64)))))
+  nil)
 
 (defun unmatched-bracket ()
   (re-error "Unmatched [ or [^"))
 
 (defun set-add-non-ascii (set first last)
+  (declare (type set-builder set)
+           (type (unsigned-byte 32) first last))
   (cond ((> first last))
         ((and (sb-set-case-fold set) (<= (- last first) 8192))
          (loop for code from first to last
@@ -247,6 +276,8 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
          (push (cons first last) (sb-set-ranges set)))))
 
 (defun set-add-range (set first last)
+  (declare (type set-builder set)
+           (type (unsigned-byte 32) first last))
   (when (>= first 128)
     (return-from set-add-range (set-add-non-ascii set first last)))
   (let ((top (min 127 last)))
@@ -255,6 +286,8 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
     (set-add-non-ascii set (1+ top) last)))
 
 (defun set-add-class (set class)
+  (declare (type set-builder set)
+           (type (integer 0 61) class))
   (setf (sb-set-class-mask set) (logior (sb-set-class-mask set) (ash 1 class)))
   ;; Populate all 128 ASCII bits statically for every POSIX/word class.
   (let ((utf8 (sb-set-utf8 set)))
@@ -265,6 +298,8 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
 
 (defun class-name-end (parser start)
   "Return the index of :] ending a character class starting at START, or nil."
+  (declare (type re-parser parser)
+           (type fixnum start))
   (and (>= (- (rp-end parser) start) 4)
        (= (rp-ref parser start) 91)                     ; [
        (= (rp-ref parser (1+ start)) 58)                ; :
@@ -273,6 +308,8 @@ RANGES is a list of conses (FIRST . LAST) of character codes."
                return k)))
 
 (defun class-number (parser from to)
+  (declare (type re-parser parser)
+           (type fixnum from to))
   (let ((name (make-string (- to from))))
     (dotimes (i (length name))
       (let ((c (rp-ref parser (+ from i))))
@@ -293,6 +330,9 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
         class)))
 
 (defun parse-set-class (parser set stop)
+  (declare (type re-parser parser)
+           (type set-builder set)
+           (type fixnum stop))
   (let ((class (%folded-class (class-number parser (+ (rp-pos parser) 2) stop)
                               (sb-set-case-fold set))))
     (when (= (+ stop 2) (rp-end parser))
@@ -301,8 +341,12 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
     (set-add-class set class)))
 
 (defun parse-set-range (parser set start)
+  (declare (type re-parser parser)
+           (type set-builder set)
+           (type (unsigned-byte 32) start))
   (let ((pos (rp-pos parser))
         (stop start))
+    (declare (type (unsigned-byte 32) stop))
     (when (and (< pos (rp-end parser))
                (= (rp-ref parser pos) 45)               ; -
                (/= (rp-ref parser (1+ pos)) 93))        ; ]
@@ -314,6 +358,9 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
       (set-add-range set start stop))))
 
 (defun parse-set-item (parser set first-item)
+  (declare (type re-parser parser)
+           (type set-builder set)
+           (type fixnum first-item))
   (when (rp-at-end-p parser)
     (unmatched-bracket))
   (let* ((item (rp-pos parser))
@@ -328,11 +375,15 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
 
 (defun single-code (set)
   "The code of the one byte that SET has and nothing else, or nil."
-  (let ((bits (logior (sb-set-lo set) (ash (sb-set-hi set) 64))))
+  (declare (type set-builder set))
+  (let ((lo (aref (sb-set-bits set) 0))
+        (hi (aref (sb-set-bits set) 1)))
     (and (zerop (sb-set-class-mask set))
          (null (sb-set-ranges set))
-         (= (logcount bits) 1)
-         (1- (integer-length bits)))))
+         (cond ((and (zerop hi) (= (logcount lo) 1))
+                (1- (integer-length lo)))
+               ((and (zerop lo) (= (logcount hi) 1))
+                (+ 63 (integer-length hi)))))))
 
 (defun parse-bracket (parser)
   (when (rp-at-end-p parser)
@@ -348,8 +399,8 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
     (rp-add
      parser
      (list :set (make-re-charset
-                 :lo (sb-set-lo set)
-                 :hi (sb-set-hi set)
+                 :lo (aref (sb-set-bits set) 0)
+                 :hi (aref (sb-set-bits set) 1)
                  :ranges (normalize-ranges (sb-set-ranges set))
                  :class-mask (sb-set-class-mask set)
                  :negated negated)))))
@@ -381,23 +432,30 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
   (rp-fetch parser))
 
 (defun read-interval-count (parser number)
-  (loop for code = (fetch-in-interval parser)
+  (declare (type re-parser parser)
+           (type (integer -1 #.+re-dup-max+) number))
+  (loop for code of-type (unsigned-byte 32) = (fetch-in-interval parser)
         while (<= 48 code 57)
         do (when (< number 0)
              (setf number 0))
            (when (> number (floor (- +re-dup-max+ (- code 48)) 10))
              (re-error "Invalid content of \\{\\}"))
-           (setf number (+ (* number 10) (- code 48)))
+           (setf number (the (integer 0 #.+re-dup-max+)
+                             (+ (* number 10) (- code 48))))
         finally (return (values number code))))
 
 (defun read-interval (parser)
+  (declare (type re-parser parser))
   (multiple-value-bind (lower code) (read-interval-count parser -1)
+    (declare (type (integer -1 #.+re-dup-max+) lower)
+             (type (unsigned-byte 32) code))
     (when (< lower 0)
       ;; {,n} is {0,n}, as GNU has it, but {} is nothing
       (unless (= code 44)
         (re-error "Invalid content of \\{\\}"))
       (setf lower 0))
     (let ((upper lower))
+      (declare (type (integer -1 #.+re-dup-max+) upper))
       (when (= code 44)                                 ; ,
         (multiple-value-setq (upper code) (read-interval-count parser -1)))
       (when (and (>= upper 0) (< upper lower))
@@ -415,8 +473,10 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
       (values lower upper))))
 
 (defun parse-interval (parser)
+  (declare (type re-parser parser))
   (let ((start (rp-pos parser)))
     (multiple-value-bind (lower upper) (read-interval parser)
+      (declare (type (integer -1 #.+re-dup-max+) lower upper))
       (cond ((not (rp-repeatable parser))
              (if (rp-ere-p parser)
                  (re-error "Invalid preceding regular expression")
@@ -436,6 +496,8 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
 ;;; Backslash handling
 
 (defun parse-backreference (parser reg)
+  (declare (type re-parser parser)
+           (type fixnum reg))
   (when (or (> reg (rp-group-count parser))
             (< reg 1)
             (rp-group-open-p parser reg))
@@ -444,9 +506,11 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
 
 (defun parse-hex-escape (parser)
   "Parse 1 or 2 hex digits after \\x; if none follow, treat as literal 'x'."
+  (declare (type re-parser parser))
   (let ((pos (rp-pos parser))
         (end (rp-end parser)))
     (flet ((hex-val (c)
+             (declare (type (unsigned-byte 32) c))
              (cond ((<= 48 c 57) (- c 48))
                    ((<= 65 c 70) (- c 55))
                    ((<= 97 c 102) (- c 87))
@@ -462,6 +526,7 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
           (rp-literal parser (if d1 (+ (ash d0 4) d1) d0)))))))
 
 (defun parse-backslash (parser)
+  (declare (type re-parser parser))
   (when (rp-at-end-p parser)
     (re-error "Trailing backslash"))
   (let ((code (rp-fetch parser))
@@ -519,6 +584,7 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
 
 (declaim (inline parse-next))
 (defun parse-next (parser)
+  (declare (type re-parser parser))
   (let ((code (rp-fetch parser))
         (ere (rp-ere-p parser)))
     (case code
@@ -538,6 +604,7 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
 
 (defun parse-regexp (pattern &key (dialect :bre) case-fold posix (utf8 t))
   "Parse PATTERN (vector of character codes) and return (VALUES AST GROUP-COUNT)."
+  (declare (type u32-vector pattern))
   (loop with parser = (make-re-parser pattern (length pattern)
                                       dialect case-fold posix utf8)
         until (rp-at-end-p parser)
