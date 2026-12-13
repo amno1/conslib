@@ -502,7 +502,6 @@ Leave the match to the interpreter where the bits do not decide the byte."
       (return-from %jit-analyze-ops (values nil nil)))
     (let ((ops (re-ops regexp))
           (consts (re-consts regexp))
-          (utf8 (re-utf8 regexp))
           (case-fold (re-case-fold regexp))
           (nops (length (re-ops regexp)))
           (has-bt nil)
