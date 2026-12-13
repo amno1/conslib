@@ -326,6 +326,14 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
           (parse-set-range parser set code)))
     t))
 
+(defun single-code (set)
+  "The code of the one byte that SET has and nothing else, or nil."
+  (let ((bits (logior (sb-set-lo set) (ash (sb-set-hi set) 64))))
+    (and (zerop (sb-set-class-mask set))
+         (null (sb-set-ranges set))
+         (= (logcount bits) 1)
+         (1- (integer-length bits)))))
+
 (defun parse-bracket (parser)
   (when (rp-at-end-p parser)
     (unmatched-bracket))
@@ -335,6 +343,8 @@ CASE-FOLD, as in GNU, as not every letter has the other case."
       (rp-skip parser))
     (loop with first-item = (rp-pos parser)
           while (parse-set-item parser set first-item))
+    (when (and (not negated) (single-code set))
+      (return-from parse-bracket (rp-literal parser (single-code set))))
     (rp-add
      parser
      (list :set (make-re-charset
