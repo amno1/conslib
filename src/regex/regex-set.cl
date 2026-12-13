@@ -641,7 +641,12 @@ have rows.  Return the byte stopped at and true if STATES have read it."
            (type set-lanes states)
            (type set-index n length stride)
            (type fixnum from)
+           ;; the registers of NIL and of the thread, where the compiler can
+           ;; spare them
+           #+#.(cl:if (cl:find-symbol "UNPIN-NIL" "SB-EXT") '(and) '(or))
            (sb-ext:unpin-nil)
+           #+#.(cl:if (cl:find-symbol "UNPIN-THREAD" "SB-EXT") '(and) '(or))
+           (sb-ext:unpin-thread)
            (optimize (speed 3) (safety 0)))
   ;; no calls here, so that all of it stays in registers
   (let ((classes (set-classes set))
