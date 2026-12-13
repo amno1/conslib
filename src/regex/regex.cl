@@ -39,15 +39,19 @@ Each element of SPECS is a list of the name, the kind of operand and the
 number of extra words of an opcode."
   (let ((constants nil)
         (index 0))
+    (declare (type fixnum index))
     (dolist (spec specs)
-      (push `(defconstant ,(intern (concatenate 'string "+RE-" (string-upcase (string (first spec))) "+"))
+      (push `(defconstant ,(intern (concatenate 'string "+RE-"
+                                                (string-upcase
+                                                 (symbol-name (first spec)))
+                                                "+"))
                ,index)
             constants)
       (incf index))
     `(progn
        ,@(nreverse constants)
        (defparameter *re-opcode-names*
-         ',(coerce (mapcar (lambda (spec) (string-downcase (string (first spec)))) specs) 'simple-vector))
+         ',(coerce (mapcar (lambda (spec) (string-downcase (symbol-name (first spec)))) specs) 'simple-vector))
        (defparameter *re-opcode-kinds*
          ',(coerce (mapcar #'second specs) 'simple-vector))
        (defparameter *re-opcode-extras*
@@ -228,8 +232,7 @@ number of extra words of an opcode."
   (cond ((not case-fold) code)
         ((< code 128) (aref +ascii-fold-table+ code))
         (utf8-p
-         (let ((ch (code-char code)))
-           (if ch (char-code (char-downcase ch)) code)))
+         (char-code (char-downcase (code-char code))))
         (t code)))
 
 (defun unfold-ascii-codes (code)
@@ -243,6 +246,8 @@ number of extra words of an opcode."
 ;;; Charsets
 
 (declaim (inline make-re-charset))
+;; The 64-bit slots are boxed when read through their accessors.
+(declaim (sb-ext:muffle-conditions sb-ext:compiler-note))
 (defstruct (re-charset (:conc-name cs-)
                        (:copier nil))
   (lo 0 :type (unsigned-byte 64))       ; characters 0..63
@@ -256,9 +261,12 @@ number of extra words of an opcode."
   (skip-kind nil)
   (skip-byte 0 :type (unsigned-byte 8))
   (skip-lut-wide nil :type (or null (simple-array (unsigned-byte 8) (128)))))
+(declaim (sb-ext:unmuffle-conditions sb-ext:compiler-note))
 
 ;;; Prefilters
 
+;; The 64-bit slots are boxed when read through their accessors.
+(declaim (sb-ext:muffle-conditions sb-ext:compiler-note))
 (defstruct (re-prefilter (:conc-name pf-)
                          (:copier nil))
   ;; :none, :bol, :byte, :bytes2, :bytes4, :literal, :lead-cs-literal, :ascii-lut, or :teddy
@@ -279,9 +287,12 @@ number of extra words of an opcode."
   (teddy-wide1 nil :type (or null (simple-array (unsigned-byte 8) (128))))
   (teddy-min-len 0 :type fixnum)
   (case-fold nil :type boolean))
+(declaim (sb-ext:unmuffle-conditions sb-ext:compiler-note))
 
 ;;; Compiled patterns
 
+;; The 64-bit slots are boxed when read through their accessors.
+(declaim (sb-ext:muffle-conditions sb-ext:compiler-note))
 (defstruct (compiled-regexp (:conc-name re-)
                             (:copier nil))
   (pattern "" :type string)
@@ -311,6 +322,7 @@ number of extra words of an opcode."
   (jit-size 0 :type fixnum)
   (jit-pf-sap nil :type (or null sb-sys:system-area-pointer))
   (jit-pf-skip 0 :type fixnum))
+(declaim (sb-ext:unmuffle-conditions sb-ext:compiler-note))
 
 ;; Precomputed 128-byte stop nibble LUTs for skip-syntax (\w, \W, \s, \S)
 (defvar *word-stop-lut-wide* nil)
@@ -355,6 +367,8 @@ number of extra words of an opcode."
   (setf (svref cache 0) entry))
 
 (defun cached-regexp-matches-p (entry pattern dialect case-fold posix utf8 line-delim multiline)
+  ;; PATTERN may be a string of any kind, which the compiler cannot see.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (and (eq (rc-dialect entry) dialect)
        (eq (rc-case-fold entry) case-fold)
        (eq (rc-posix entry) posix)
@@ -365,6 +379,8 @@ number of extra words of an opcode."
 
 (defun find-cached-regexp (cache pattern dialect case-fold posix utf8 line-delim multiline)
   (declare (type simple-vector cache))
+  ;; PATTERN may be a string of any kind, which the compiler cannot see.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (loop for i of-type fixnum below +regexp-cache-size+
         for entry = (svref cache i)
         while entry
@@ -373,6 +389,8 @@ number of extra words of an opcode."
              (return entry)))
 
 (defun add-cached-regexp (cache pattern dialect case-fold posix utf8 line-delim multiline)
+  ;; PATTERN may be a string of any kind, which the compiler cannot see.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((entry (make-cached-regexp
                 (copy-seq pattern) dialect case-fold posix utf8 line-delim multiline
                 (compile-regexp pattern :dialect dialect :case-fold case-fold
