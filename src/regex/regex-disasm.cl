@@ -23,7 +23,7 @@
 (defun word-offset-target (ops at n)
   (declare (type u32-vector ops)
            (type fixnum at n))
-  (+ at (re-signed-32 (aref ops (+ at n)))))
+  (the fixnum (+ at (re-signed-32 (aref ops (+ at n))))))
 
 (defun instruction-operands (ops consts at)
   (declare (type u32-vector ops)
@@ -105,7 +105,7 @@
              (write-charset-char last out))))
 
 (defun write-charset-classes (charset out)
-  (loop for (name . bit) in *char-class-names*
+  (loop for (name . bit) of-type (t . (integer 0 62)) in *char-class-names*
         when (logbitp bit (cs-class-mask charset))
           do (format out "[:~A:]" name)))
 
@@ -126,7 +126,8 @@
    (etypecase literal
      (string literal)
      (ub8-vector (or (ignore-errors (sb-ext:octets-to-string literal :external-format :utf-8))
-                     (map 'string #'code-char literal)))
+                     (map '(simple-array character (*)) #'code-char
+                          (the ub8-vector literal))))
      (simple-vector (map 'list #'describe-literal literal)))))
 
 (defun describe-operand (operand)
@@ -150,6 +151,8 @@
 
 (declaim (inline describe-fastmap))
 (defun describe-fastmap (regexp)
+  ;; The ASCII set is a 128-bit integer: its arithmetic is out of line.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((set (logior (re-fastmap-lo regexp)
                      (ash (re-fastmap-hi regexp) 64))))
     (with-output-to-string (out)
@@ -160,6 +163,8 @@
                      (format out "\\x~X" code))))))
 
 (defun print-fastmap (regexp stream)
+  ;; DESCRIBE-FASTMAP is inlined here.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (format stream "  first: ~A~@[ and others~]~@[, can match nothing~]~%"
           (describe-fastmap regexp)
           (re-fastmap-non-ascii regexp)
