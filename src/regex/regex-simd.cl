@@ -25,6 +25,8 @@
 
 (in-package :cons-rg)
 
+(declaim (optimize (speed 3) (safety 1)))
+
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defvar *regex-simd-backend* nil
     "The instruction set of the search kernels: :avx512, :avx2, or :scalar.")
