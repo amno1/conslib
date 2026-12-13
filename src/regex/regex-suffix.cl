@@ -134,7 +134,8 @@ else nil with MATCHED true for a match and nil if the DFA gave up."
                  (return-from %match-ending-p (values nil t)))
                (decf pos)
                (when (= next (%dead-entry dfa))
-                 (return-from %match-ending-p (values (- at pos) nil)))
+                 (return-from %match-ending-p
+                   (values (the fixnum (- at pos)) nil)))
                (setf entry next)))
     ;; what is before the line is its edge
     (let ((next (aref (dfa-table dfa) (+ entry -2 (aref classes 10)))))
@@ -145,7 +146,7 @@ else nil with MATCHED true for a match and nil if the DFA gave up."
           (setf next (the fixnum made))))
       (if (= next +dfa-match+)
           (values nil t)
-          (values (- at start) nil)))))
+          (values (the fixnum (- at start)) nil)))))
 
 (defun suffix-may-match-p (check sap start end)
   "Nil if the line SAP[START..END) cannot match, :YES if it does, else :MAYBE.
@@ -179,7 +180,7 @@ if they are costly ones."
          (literal (the ub8-vector (pf-lit pf)))
          (size (length literal))
          (to (- (1+ end) size))
-         (from (max start (+ start (- (sc-shortest check) size))))
+         (from (max start (the fixnum (+ start (- (sc-shortest check) size)))))
          ;; reading back far from many places costs more than matching
          (left (+ 64 (* 4 (the (unsigned-byte 48) (- end start))))))
     (declare (type fixnum size to from left))

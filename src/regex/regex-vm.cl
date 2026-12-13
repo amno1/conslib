@@ -37,6 +37,7 @@
 
 (defmacro re-case (op &body clauses)
   (flet ((number-of (name)
+           (declare (type symbol name))
            (symbol-value
               ;; Expanded also where a caller inlines the matcher.
               (find-symbol (concatenate 'string "+RE-"
@@ -898,6 +899,8 @@ with regexp-search: FORWARD when START <= LIMIT). Returns match start or NIL."
 
 (defun match-in-ub8 (regexp octets start beg end stop registers)
   "Pin OCTETS and call MATCH-IN-SAP."
+  ;; The SAP is boxed to be passed to the matcher, which is a full call.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (declare (type compiled-regexp regexp)
            (type ub8-vector octets)
            (type fixnum start beg end stop)
@@ -907,6 +910,8 @@ with regexp-search: FORWARD when START <= LIMIT). Returns match start or NIL."
 
 (defun search-ub8 (regexp octets start limit beg end stop registers)
   "Pin OCTETS and call SEARCH-SAP."
+  ;; The SAP is boxed to be passed to the matcher, which is a full call.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (declare (type compiled-regexp regexp)
            (type ub8-vector octets)
            (type fixnum start limit beg end stop)
