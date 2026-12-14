@@ -247,13 +247,16 @@ NIL.
 A line with a space names the device after it."
   (declare (type string line))
   (let* ((space (position #\Space line))
-         (name (if space (subseq line (1+ space)) line)))
+         (name (coerce (if space (subseq line (1+ space)) line)
+                       'simple-string)))
+    (declare (type simple-string name))
     ;; An empty name would otherwise find /dev itself.
     (when (plusp (length name))
-      (with-file-status (status (if (char= (char name 0) #\/)
-                                    name
-                                    (concatenate 'string "/dev/" name)))
-        (values (st-mode status) (st-atime-sec status))))))
+      (let ((path (if (char= (char name 0) #\/)
+                      name
+                      (concatenate 'string "/dev/" name))))
+        (with-file-status (status path)
+          (values (st-mode status) (the fixnum (st-atime-sec status))))))))
 
 ;; struct addrinfo on 64-bit Linux: ai_flags comes first, ai_canonname is at
 ;; 32, and the whole is 48 bytes.
