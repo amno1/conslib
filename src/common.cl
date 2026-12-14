@@ -21,7 +21,7 @@
 
 ;;; Code:
 
-(in-package #:consutils.common)
+(in-package #:conslib.common)
 
 (declaim (optimize (speed 3) (safety 1)))
 
@@ -1945,7 +1945,7 @@ RIGHT.  Returns true if the quotes are needed."
     escaped))
 
 (defparameter +shell-special-bytes+
-  #.(consutils.common::%ascii-set "!\"$&'()*;<=>?[\\^`|"))
+  #.(conslib.common::%ascii-set "!\"$&'()*;<=>?[\\^`|"))
 
 (defparameter +utf8-lquote+
   #.(map 'string #'code-char '(#xE2 #x80 #x98)))

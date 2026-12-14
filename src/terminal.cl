@@ -21,7 +21,7 @@
 
 ;;; Code:
 
-(in-package #:consutils.terminal)
+(in-package #:conslib.terminal)
 
 (declaim (optimize (speed 3) (safety 1)))
 

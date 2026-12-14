@@ -20,7 +20,7 @@
 
 ;;; Code:
 
-(in-package :consutils.selinux)
+(in-package :conslib.selinux)
 
 (declaim (optimize (speed 3) (safety 1)))
 
@@ -29,7 +29,7 @@
 
 (sb-ext:defglobal *library* nil)        ; NIL before the first attempt
 (sb-ext:defglobal *library-lock*
-    (sb-thread:make-mutex :name "consutils-selinux-lock"))
+    (sb-thread:make-mutex :name "conslib-selinux-lock"))
 
 (sb-ext:defglobal *functions*
     (make-hash-table :test #'equal :synchronized t))

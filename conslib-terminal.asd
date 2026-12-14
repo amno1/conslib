@@ -1,4 +1,4 @@
-;;;; consutils-pool.asd
+;;;; conslib-terminal.asd
 ;;;; Copyright (C) 2026  Arthur Miller
 
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -15,23 +15,22 @@
 ;;;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (require :sb-posix)
-  (unless (find-package :consutils-pool.system)
-    (defpackage :consutils-pool.system
+  (unless (find-package :conslib-terminal.system)
+    (defpackage :conslib-terminal.system
       (:use :common-lisp :asdf))))
 
-(in-package :consutils-pool.system)
+(in-package :conslib-terminal.system)
 
 (defclass src (cl-source-file)
   ((type :initform "cl")))
 
-(defsystem :consutils-pool
-  :description "Shared persistent SBCL worker thread and scratch-buffer pool"
+(defsystem :conslib-terminal
+  :description "Portable TTY/window-size helpers for consutils programs"
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"
   :version "0.1.0"
-  :depends-on ("sb-posix" "consutils-common" "consutils-io")
+  :depends-on ("sb-posix" "conslib-common" "conslib-util")
   :components ((:module "src"
                 :serial t
                 :components ((src "packages")
-                             (src "pool")))))
+                             (src "terminal")))))

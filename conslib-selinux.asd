@@ -1,4 +1,4 @@
-;;;; consutils-utmp.asd
+;;;; conslib-selinux.asd
 ;;;; Copyright (C) 2026  Arthur Miller
 
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -16,22 +16,22 @@
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (require :sb-posix)
-  (unless (find-package :consutils-utmp.system)
-    (defpackage :consutils-utmp.system
+  (unless (find-package :conslib-selinux.system)
+    (defpackage :conslib-selinux.system
       (:use :common-lisp :asdf))))
 
-(in-package :consutils-utmp.system)
+(in-package :conslib-selinux.system)
 
 (defclass src (cl-source-file)
   ((type :initform "cl")))
 
-(defsystem :consutils-utmp
-  :description "Shared Linux utmp(5) database reader"
+(defsystem :conslib-selinux
+  :description "libselinux, loaded on demand, for stat and runcon"
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"
   :version "0.1.0"
-  :depends-on ("sb-posix" "consutils-common")
+  :depends-on ("sb-posix" "conslib-common" "conslib-io")
   :components ((:module "src"
                 :serial t
                 :components ((src "packages")
-                             (src "utmp")))))
+                             (src "selinux")))))

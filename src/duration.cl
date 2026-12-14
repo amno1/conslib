@@ -22,7 +22,7 @@
 
 ;;; Code:
 
-(in-package :consutils.duration)
+(in-package :conslib.duration)
 
 (declaim (optimize (speed 3) (safety 1)))
 
@@ -32,7 +32,7 @@
 
 (sb-ext:defglobal *c-numeric-locale* nil)
 (sb-ext:defglobal *c-locale-lock*
-    (sb-thread:make-mutex :name "consutils-duration-c-locale"))
+    (sb-thread:make-mutex :name "conslib-duration-c-locale"))
 
 (defun %drop-c-locale ()
   "Free cached C numeric locale before saving an image."

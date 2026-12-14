@@ -21,7 +21,7 @@
 
 ;;; Code:
 
-(in-package #:consutils.util)
+(in-package #:conslib.util)
 
 (declaim (optimize (speed 3) (safety 1)))
 
@@ -35,7 +35,7 @@
 
 
 ;;; Buffered stdout, flushed whenever it has grown full.  The bytes are kept
-;;; in the buffer of CONSUTILS.COMMON, so the two ways of writing mix.
+;;; in the buffer of CONSLIB.COMMON, so the two ways of writing mix.
 
 (defconstant +out-buf-size+ 8192)
 

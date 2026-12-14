@@ -16,7 +16,7 @@
 
 (in-package #:cl-user)
 
-(defpackage #:consutils.common
+(defpackage #:conslib.common
   (:use #:cl)
   (:import-from #:character-classes
    #:alphanumeric-char-p
@@ -337,9 +337,9 @@
    #:spawn-process
    #:wait-process))
 
-(defpackage #:consutils.duration
+(defpackage #:conslib.duration
   (:use #:cl)
-  (:import-from #:consutils.common
+  (:import-from #:conslib.common
    #:cstring
    #:errno
    #:with-cstrings
@@ -358,9 +358,9 @@
    #:dtotimespec
    #:+time-t-max+))
 
-(defpackage #:consutils.utmp
+(defpackage #:conslib.utmp
   (:use #:cl)
-  (:import-from #:consutils.common
+  (:import-from #:conslib.common
    #:with-file-status
    #:st-mode
    #:st-atime-sec
@@ -400,9 +400,9 @@
    #:extract-trimmed-name
    #:run-with-utmp-operand))
 
-(defpackage #:consutils.io
+(defpackage #:conslib.io
   (:use #:cl)
-  (:import-from #:consutils.common
+  (:import-from #:conslib.common
    #:errno
    #:%write
    #:%free
@@ -430,12 +430,12 @@
    #:set-pipe-size
    #:grow-pipe))
 
-(defpackage #:consutils.pool
+(defpackage #:conslib.pool
   (:use #:cl)
-  (:import-from #:consutils.common
+  (:import-from #:conslib.common
    #:online-processors
    #:%aligned-alloc)
-  (:import-from #:consutils.io
+  (:import-from #:conslib.io
    #:%free)
   (:export
    #:ncpus
@@ -452,12 +452,12 @@
    #:shutdown-pool
    #:pool-stats))
 
-(defpackage #:consutils.util
+(defpackage #:conslib.util
   (:use #:cl)
   (:import-from #:character-classes
    #:ascii-char-p
    #:whitespace-char-p)
-  (:import-from #:consutils.common
+  (:import-from #:conslib.common
    #:cstring
    #:quote-arg
    #:errno
@@ -497,7 +497,7 @@
    #:flush-output-buffer
    #:out-byte
    #:*out*)
-  (:import-from #:consutils.io
+  (:import-from #:conslib.io
    #:%write)
   (:export
 
@@ -519,16 +519,16 @@
    #:%parse-xstrtoul-base0
    #:integer-arg))
 
-(defpackage #:consutils.terminal
+(defpackage #:conslib.terminal
     (:use #:cl)
-    (:import-from #:consutils.common
+    (:import-from #:conslib.common
                   #:%isatty
                   #:errno
                   #:clear-errno
                   #:with-cstrings
                   #:%getenv
                   #:+int-max+)
-    (:import-from #:consutils.util
+    (:import-from #:conslib.util
                   #:%parse-xstrtoul-base0)
     (:export
      #:*sizeof-winsize*
@@ -541,15 +541,15 @@
      #:%xstrtol-columns
      #:screen-columns))
 
-(defpackage #:consutils.selinux
+(defpackage #:conslib.selinux
   (:use #:cl)
-  (:import-from #:consutils.common
+  (:import-from #:conslib.common
    #:%dlopen
    #:%dlsym
    #:clear-errno
    #:errno
    #:sap-byte-string)
-  (:import-from #:consutils.io
+  (:import-from #:conslib.io
    #:null-sap)
   (:export
    #:+enotsup+

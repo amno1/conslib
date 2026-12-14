@@ -18,11 +18,11 @@
 
 ;;; Shared low-level fd write, splice(2), pipe sizing, and aligned
 ;;; foreign buffer helpers used across cat, tee, yes, basenc, and
-;;; consutils.pool.
+;;; conslib.pool.
 
 ;;; Code:
 
-(in-package #:consutils.io)
+(in-package #:conslib.io)
 
 (declaim (optimize (speed 3) (safety 1)))
 

@@ -31,7 +31,7 @@
 
 ;;; Code:
 
-(in-package #:consutils.pool)
+(in-package #:conslib.pool)
 
 (declaim (optimize (speed 3) (safety 1)))
 
@@ -95,7 +95,7 @@ aligned to 64 bytes, returning SC-SAP."
                 (scratch-sap sc) (sb-sys:int-sap 0)
                 (scratch-cap sc) 0
                 (scratch-pad-before sc) 0)
-          (error "consutils.pool: aligned_alloc(~d) failed" need-total))
+          (error "conslib.pool: aligned_alloc(~d) failed" need-total))
         (setf (scratch-raw sc) raw
               (scratch-sap sc) (sb-sys:sap+ raw want-pre)
               (scratch-cap sc) need-total
@@ -127,7 +127,7 @@ aligned to 64 bytes, returning SC-SAP."
   (scratch (make-scratch) :type scratch))
 
 (sb-ext:defglobal *pool-lock*
-    (sb-thread:make-mutex :name "consutils-pool-lock"))
+    (sb-thread:make-mutex :name "conslib-pool-lock"))
 (sb-ext:defglobal *workers* nil)
 (sb-ext:defglobal *caller-scratches* nil)
 (declaim (type list *workers* *caller-scratches*))

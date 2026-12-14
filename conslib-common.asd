@@ -1,4 +1,4 @@
-;;;; consutils-common.asd
+;;;; conslib-common.asd
 ;;;; Copyright (C) 2026  Arthur Miller
 
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -30,16 +30,16 @@
           (pushnew (make-pathname :directory (pathname-directory cc-asd)
                                   :name nil :type nil)
                    asdf:*central-registry* :test #'equal)))))
-  (unless (find-package :consutils-common.system)
-    (defpackage :consutils-common.system
+  (unless (find-package :conslib-common.system)
+    (defpackage :conslib-common.system
       (:use :common-lisp :asdf))))
 
-(in-package :consutils-common.system)
+(in-package :conslib-common.system)
 
 (defclass src (cl-source-file)
   ((type :initform "cl")))
 
-(defsystem :consutils-common
+(defsystem :conslib-common
   :description "Shared utilities across consutils programs"
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"

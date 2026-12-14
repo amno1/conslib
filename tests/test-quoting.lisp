@@ -4,7 +4,7 @@
 (require :asdf)
 (pushnew (uiop:getcwd) asdf:*central-registry*
          :test #'equal)
-(asdf:load-system "consutils-common")
+(asdf:load-system "conslib-common")
 
 (defpackage #:consutils.quoting-test
   (:use #:cl))
@@ -87,49 +87,49 @@
 (defun run-tests ()
   (dolist (row (append *ascii-corpus* *ctrl-corpus*))
     (destructuring-bind (s exp-af exp-f) row
-      (let ((oct (consutils.common:to-octets s)))
-        (check (format nil "quoteaf ~s" s) (consutils.common:quoteaf-arg s)
+      (let ((oct (conslib.common:to-octets s)))
+        (check (format nil "quoteaf ~s" s) (conslib.common:quoteaf-arg s)
                exp-af)
-        (check (format nil "quotef  ~s" s) (consutils.common:quotef-arg s)
+        (check (format nil "quotef  ~s" s) (conslib.common:quotef-arg s)
                exp-f)
         (check (format nil "quote-string af ~s" s)
-               (consutils.common:quote-string oct :shell-escape-always) exp-af)
+               (conslib.common:quote-string oct :shell-escape-always) exp-af)
         (check (format nil "quote-string f  ~s" s)
-               (consutils.common:quote-string oct :shell-escape) exp-f))))
+               (conslib.common:quote-string oct :shell-escape) exp-f))))
   ;; Verify C-locale raw-octet behavior of quoteaf-arg / quotef-arg.
   (dolist (row *nonascii-corpus*)
     (destructuring-bind (s exp-af exp-f) row
       (check (format nil "quoteaf nonascii ~s" s)
-             (consutils.common:quoteaf-arg s) exp-af)
+             (conslib.common:quoteaf-arg s) exp-af)
       (check (format nil "quotef nonascii  ~s" s)
-             (consutils.common:quotef-arg s) exp-f)))
+             (conslib.common:quotef-arg s) exp-f)))
   ;; Verify :locale t (default) vs :locale nil on UTF-8 octets in quote-string.
-  (let ((cafe (consutils.common:to-octets "café")))
+  (let ((cafe (conslib.common:to-octets "café")))
     (check "quote-string :locale nil"
-           (consutils.common:quote-string cafe :shell-escape-always 0 nil
+           (conslib.common:quote-string cafe :shell-escape-always 0 nil
                                           :locale nil)
            "'caf'$'\\303\\251'")
-    (if (consutils.common:utf8-locale-p)
+    (if (conslib.common:utf8-locale-p)
         (progn
           (check "quote-string utf8 :shell-escape-always"
-                 (consutils.common:quote-string cafe :shell-escape-always)
+                 (conslib.common:quote-string cafe :shell-escape-always)
                  "'cafÃ©'")
           (check "quote-string utf8 :shell-escape"
-                 (consutils.common:quote-string cafe :shell-escape)
+                 (conslib.common:quote-string cafe :shell-escape)
                  "cafÃ©"))
         (check "quote-string C :shell-escape-always"
-               (consutils.common:quote-string cafe :shell-escape-always)
+               (conslib.common:quote-string cafe :shell-escape-always)
                "'caf'$'\\303\\251'")))
   ;; Verify other quote-string styles remain unaffected.
-  (let ((sample (consutils.common:to-octets (format nil "a~cb" #\Tab))))
-    (check "quote-string :c" (consutils.common:quote-string sample :c)
+  (let ((sample (conslib.common:to-octets (format nil "a~cb" #\Tab))))
+    (check "quote-string :c" (conslib.common:quote-string sample :c)
            "\"a\\tb\"")
     (check "quote-string :c-maybe"
-           (consutils.common:quote-string sample :c-maybe) "\"a\\tb\"")
-    (check "quote-string :escape" (consutils.common:quote-string sample :escape)
+           (conslib.common:quote-string sample :c-maybe) "\"a\\tb\"")
+    (check "quote-string :escape" (conslib.common:quote-string sample :escape)
            "a\\tb")
     (check "quote-string :literal"
-           (consutils.common:quote-string (consutils.common:to-octets "abc")
+           (conslib.common:quote-string (conslib.common:to-octets "abc")
                                           :literal)
            "abc"))
   (format t "quoting-tests: ~d passed, ~d failed~%" *passed* *failed*)

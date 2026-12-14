@@ -1,4 +1,4 @@
-;;;; consutils-io.asd
+;;;; conslib-io.asd
 ;;;; Copyright (C) 2026  Arthur Miller
 
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -16,22 +16,22 @@
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (require :sb-posix)
-  (unless (find-package :consutils-io.system)
-    (defpackage :consutils-io.system
+  (unless (find-package :conslib-io.system)
+    (defpackage :conslib-io.system
       (:use :common-lisp :asdf))))
 
-(in-package :consutils-io.system)
+(in-package :conslib-io.system)
 
 (defclass src (cl-source-file)
   ((type :initform "cl")))
 
-(defsystem :consutils-io
+(defsystem :conslib-io
   :description "Shared low-level fd I/O, splice, pipe, and aligned buffer
 primitives"
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"
   :version "0.1.0"
-  :depends-on ("sb-posix" "consutils-common")
+  :depends-on ("sb-posix" "conslib-common")
   :components ((:module "src"
                 :serial t
                 :components ((src "packages")

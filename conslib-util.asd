@@ -1,4 +1,4 @@
-;;;; consutils-selinux.asd
+;;;; conslib-util.asd
 ;;;; Copyright (C) 2026  Arthur Miller
 
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -15,23 +15,23 @@
 ;;;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (require :sb-posix)
-  (unless (find-package :consutils-selinux.system)
-    (defpackage :consutils-selinux.system
+  (unless (find-package :conslib-util.system)
+    (defpackage :conslib-util.system
       (:use :common-lisp :asdf))))
 
-(in-package :consutils-selinux.system)
+(in-package :conslib-util.system)
 
 (defclass src (cl-source-file)
   ((type :initform "cl")))
 
-(defsystem :consutils-selinux
-  :description "libselinux, loaded on demand, for stat and runcon"
+(defsystem :conslib-util
+  :description "Shared diagnostics, buffered output, quoting, and integer
+parsing utilities"
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"
   :version "0.1.0"
-  :depends-on ("sb-posix" "consutils-common" "consutils-io")
+  :depends-on ("sb-posix" "conslib-common" "conslib-io")
   :components ((:module "src"
                 :serial t
                 :components ((src "packages")
-                             (src "selinux")))))
+                             (src "util")))))

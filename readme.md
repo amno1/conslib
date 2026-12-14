@@ -1,19 +1,19 @@
 # conslib
 
 The shared Common Lisp libraries under `consutils`, `grep` and `sed`: no
-programs, only systems that the programs load. The system and package names
-still start with `consutils`.
+programs, only systems that the programs load. The systems are `conslib-common`,
+`conslib-io` and so on, and their packages `conslib.common`, `conslib.io`.
 
 | System | What it holds |
 |---|---|
-| `consutils-common` | `define-main`, signals, quoting, spawning, errors, ffi |
-| `consutils-io` | `full-write`, `full-writev`, pipes, aligned buffers |
-| `consutils-pool` | a thread pool |
-| `consutils-util` | helpers for the programs |
-| `consutils-duration` | durations and their parsing |
-| `consutils-terminal` | terminal size and modes |
-| `consutils-utmp` | the utmp record parser |
-| `consutils-selinux` | SELinux contexts |
+| `conslib-common` | `define-main`, signals, quoting, spawning, errors, ffi |
+| `conslib-io` | `full-write`, `full-writev`, pipes, aligned buffers |
+| `conslib-pool` | a thread pool |
+| `conslib-util` | helpers for the programs |
+| `conslib-duration` | durations and their parsing |
+| `conslib-terminal` | terminal size and modes |
+| `conslib-utmp` | the utmp record parser |
+| `conslib-selinux` | SELinux contexts |
 
 ## Requirements
 
@@ -23,7 +23,7 @@ still start with `consutils`.
 ## Using it
 
 Put this directory where ASDF finds it, and `(asdf:load-system
-:consutils-common)`, for example. The programs find it as `../conslib` or
+:conslib-common)`, for example. The programs find it as `../conslib` or
 `../../conslib` from their own directories.
 
 ## Tests

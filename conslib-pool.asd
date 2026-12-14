@@ -1,4 +1,4 @@
-;;;; consutils-util.asd
+;;;; conslib-pool.asd
 ;;;; Copyright (C) 2026  Arthur Miller
 
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -15,23 +15,23 @@
 ;;;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (unless (find-package :consutils-util.system)
-    (defpackage :consutils-util.system
+  (require :sb-posix)
+  (unless (find-package :conslib-pool.system)
+    (defpackage :conslib-pool.system
       (:use :common-lisp :asdf))))
 
-(in-package :consutils-util.system)
+(in-package :conslib-pool.system)
 
 (defclass src (cl-source-file)
   ((type :initform "cl")))
 
-(defsystem :consutils-util
-  :description "Shared diagnostics, buffered output, quoting, and integer
-parsing utilities"
+(defsystem :conslib-pool
+  :description "Shared persistent SBCL worker thread and scratch-buffer pool"
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"
   :version "0.1.0"
-  :depends-on ("sb-posix" "consutils-common" "consutils-io")
+  :depends-on ("sb-posix" "conslib-common" "conslib-io")
   :components ((:module "src"
                 :serial t
                 :components ((src "packages")
-                             (src "util")))))
+                             (src "pool")))))

@@ -1,4 +1,4 @@
-;;;; consutils-terminal.asd
+;;;; conslib-duration.asd
 ;;;; Copyright (C) 2026  Arthur Miller
 
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -15,22 +15,23 @@
 ;;;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (unless (find-package :consutils-terminal.system)
-    (defpackage :consutils-terminal.system
+  (require :sb-posix)
+  (unless (find-package :conslib-duration.system)
+    (defpackage :conslib-duration.system
       (:use :common-lisp :asdf))))
 
-(in-package :consutils-terminal.system)
+(in-package :conslib-duration.system)
 
 (defclass src (cl-source-file)
   ((type :initform "cl")))
 
-(defsystem :consutils-terminal
-  :description "Portable TTY/window-size helpers for consutils programs"
+(defsystem :conslib-duration
+  :description "Shared NUMBER[smhd] duration parsing for sleep and timeout"
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"
   :version "0.1.0"
-  :depends-on ("sb-posix" "consutils-common" "consutils-util")
+  :depends-on ("sb-posix" "conslib-common")
   :components ((:module "src"
                 :serial t
                 :components ((src "packages")
-                             (src "terminal")))))
+                             (src "duration")))))

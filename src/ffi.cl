@@ -16,11 +16,11 @@
 
 ;;; Commentary:
 
-;;; Shared POSIX and libc alien bindings lifted into consutils.common.
+;;; Shared POSIX and libc alien bindings lifted into conslib.common.
 
 ;;; Code:
 
-(in-package #:consutils.common)
+(in-package #:conslib.common)
 
 (declaim (optimize (speed 3) (safety 1)))
 

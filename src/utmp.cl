@@ -40,7 +40,7 @@
 
 ;;; Code:
 
-(in-package #:consutils.utmp)
+(in-package #:conslib.utmp)
 
 (declaim (optimize (speed 3) (safety 1)))
 

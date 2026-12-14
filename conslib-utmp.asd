@@ -1,4 +1,4 @@
-;;;; consutils-duration.asd
+;;;; conslib-utmp.asd
 ;;;; Copyright (C) 2026  Arthur Miller
 
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -16,22 +16,22 @@
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (require :sb-posix)
-  (unless (find-package :consutils-duration.system)
-    (defpackage :consutils-duration.system
+  (unless (find-package :conslib-utmp.system)
+    (defpackage :conslib-utmp.system
       (:use :common-lisp :asdf))))
 
-(in-package :consutils-duration.system)
+(in-package :conslib-utmp.system)
 
 (defclass src (cl-source-file)
   ((type :initform "cl")))
 
-(defsystem :consutils-duration
-  :description "Shared NUMBER[smhd] duration parsing for sleep and timeout"
+(defsystem :conslib-utmp
+  :description "Shared Linux utmp(5) database reader"
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"
   :version "0.1.0"
-  :depends-on ("sb-posix" "consutils-common")
+  :depends-on ("sb-posix" "conslib-common")
   :components ((:module "src"
                 :serial t
                 :components ((src "packages")
-                             (src "duration")))))
+                             (src "utmp")))))

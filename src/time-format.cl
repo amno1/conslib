@@ -21,7 +21,7 @@
 
 ;;; Code:
 
-(in-package :consutils.common)
+(in-package :conslib.common)
 
 (declaim (optimize (speed 3) (safety 1)))
 
