@@ -391,6 +391,8 @@
     (timeout sb-alien:int)))
 
 ;; User and group database
+;; The out-of-line copies return the SAP boxed.
+(declaim (sb-ext:muffle-conditions sb-ext:compiler-note))
 (declaim (inline %getpwnam %getgrgid %getgrnam))
 (sb-alien:define-alien-routine ("getpwnam" %getpwnam)
     sb-sys:system-area-pointer
@@ -403,6 +405,7 @@
 (sb-alien:define-alien-routine ("getgrnam" %getgrnam)
     sb-sys:system-area-pointer
   (name sb-alien:c-string))
+(declaim (sb-ext:unmuffle-conditions sb-ext:compiler-note))
 
 ;; Terminal attributes
 (declaim (inline %tcgetattr %tcsetattr %cfgetispeed %cfgetospeed
