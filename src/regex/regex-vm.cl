@@ -692,6 +692,8 @@ when JIT fail-skip identifies fail-pos past a leading disjoint [cs]+ run."
           (return-from %match-in-sap-raw res)))))
   (vm-body))
 
+(declaim (ftype (function (t t t t t t t) (values fixnum &optional))
+                match-in-sap))
 (defun match-in-sap (regexp sap start beg end stop registers)
   "Match REGEXP at START in SAP[BEG..END) bounded by STOP.
 Returns the exclusive match end position, or -1."

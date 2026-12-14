@@ -231,15 +231,18 @@ The option :reach is how far past a place the mask reads, less one vector."
          (backward (intern (concatenate 'string (string name) "-BACKWARD"))))
     (declare (type (integer 0 64) width))
     (flet ((definition (function-name body)
-             `(defun ,function-name (sap start end ,@parameters)
-                (declare (type sb-sys:system-area-pointer sap)
-                         (type fixnum start end)
-                         ,@declarations
-                         (optimize (speed 3) (safety 0) (debug 0)))
-                (the fixnum
-                     (block kernel
-                       ,@body
-                       -1))))
+             `(progn
+                (declaim (ftype (function * (values fixnum &optional))
+                                ,function-name))
+                (defun ,function-name (sap start end ,@parameters)
+                  (declare (type sb-sys:system-area-pointer sap)
+                           (type fixnum start end)
+                           ,@declarations
+                           (optimize (speed 3) (safety 0) (debug 0)))
+                  (the fixnum
+                       (block kernel
+                         ,@body
+                         -1)))))
            (vectors (loop-form short-form)
              (flet ((prepared (form)
                       (let ((inner `(let* (,@prepare) ,form)))
