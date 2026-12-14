@@ -23,7 +23,7 @@
              (cc-asd (probe-file
                       (merge-pathnames
                        (make-pathname
-                        :directory '(:relative :up :up "character-classes")
+                        :directory '(:relative :up "character-classes")
                         :name "character-classes" :type "asd")
                        dir))))
         (when cc-asd
