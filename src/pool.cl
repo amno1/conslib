@@ -42,7 +42,7 @@
 (declaim (inline %round-up-64))
 (defun %round-up-64 (n)
   (declare (type fixnum n))
-  (logand (+ n 63) (lognot 63)))
+  (the fixnum (logand (+ n 63) (lognot 63))))
 
 (defun ncpus ()
   "Return the number of online processors (>= 1)."
@@ -58,16 +58,21 @@ When NIL, defaults to (MAX 16 (* 2 (NCPUS))).")
 
 ;;; Scratch buffer holder (reusable 64-byte aligned foreign allocation)
 
+;; A SAP slot is boxed when read or written through its accessors.
+(declaim (sb-ext:muffle-conditions sb-ext:compiler-note))
 (defstruct (scratch (:copier nil))
   (raw (sb-sys:int-sap 0) :type sb-sys:system-area-pointer)
   (sap (sb-sys:int-sap 0) :type sb-sys:system-area-pointer)
   (cap 0 :type fixnum)
   (pad-before 0 :type fixnum))
+(declaim (sb-ext:unmuffle-conditions sb-ext:compiler-note))
 
 (defun %ensure-scratch (sc body-size pad-before pad-after)
   "Ensure SC holds at least (+ (MAX 64 PAD-BEFORE) BODY-SIZE PAD-AFTER) bytes
 aligned to 64 bytes, returning SC-SAP."
-  (declare (type scratch sc) (type fixnum body-size pad-before pad-after))
+  (declare (type scratch sc) (type fixnum body-size pad-before pad-after)
+           ;; The SAP slots of SC are boxed.
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
   (when (<= body-size 0)
     (return-from %ensure-scratch (scratch-sap sc)))
   ;; Always keep at least 64 bytes of pre-padding so callers with smaller
@@ -98,7 +103,9 @@ aligned to 64 bytes, returning SC-SAP."
     (scratch-sap sc)))
 
 (defun %free-scratch (sc)
-  (declare (type scratch sc))
+  (declare (type scratch sc)
+           ;; The SAP slots of SC are boxed.
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
   (unless (sb-sys:sap= (scratch-raw sc) (sb-sys:int-sap 0))
     (%free (scratch-raw sc))
     (setf (scratch-raw sc) (sb-sys:int-sap 0)
@@ -123,6 +130,7 @@ aligned to 64 bytes, returning SC-SAP."
     (sb-thread:make-mutex :name "consutils-pool-lock"))
 (sb-ext:defglobal *workers* nil)
 (sb-ext:defglobal *caller-scratches* nil)
+(declaim (type list *workers* *caller-scratches*))
 
 (defun %run-task (w fn sap)
   "Call FN on SAP for worker W.  W is retired if the call neither returns nor
@@ -200,7 +208,9 @@ Only called by W's own thread upon exiting %WORKER-LOOP."
 
 (defun %lease-caller-sap (lease)
   "Foreign scratch SAP reserved for the calling thread in LEASE."
-  (declare (type lease lease))
+  (declare (type lease lease)
+           ;; The SAP is boxed as the return value.
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let ((sc (lease-caller-scratch lease)))
     (if sc (scratch-sap sc) (sb-sys:int-sap 0))))
 
