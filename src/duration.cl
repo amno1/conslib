@@ -45,6 +45,8 @@
 
 (defun %c-numeric-locale ()
   "Return a cached thread-safe LC_NUMERIC=\"C\" locale_t handle, or NIL."
+  ;; The SAPs are boxed at the full call to %NEWLOCALE.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (or *c-numeric-locale*
       (sb-thread:with-mutex (*c-locale-lock*)
         (or *c-numeric-locale*
