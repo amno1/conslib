@@ -120,7 +120,7 @@ original program."
   "Set *program-name* and *invocation-name* from argv[0], falling back to
 DEFAULT."
   (let* ((argv0 (first sb-ext:*posix-argv*))
-         (raw (if (and argv0 (plusp (length argv0))) argv0 default)))
+         (raw (if (and (stringp argv0) (plusp (length argv0))) argv0 default)))
     (setf *invocation-name* raw
           *program-name* (program-basename raw))))
 
@@ -166,7 +166,7 @@ Only calls that already work during SBCL's startup are used here."
          (start (and at (position-if #'hex-digit-char-p
                                      text :start (+ at 7)))))
     (if start
-        (parse-integer text :start start :radix 16 :junk-allowed t)
+        (values (parse-integer text :start start :radix 16 :junk-allowed t))
         0)))
 
 (defun ignored-at-start-p (signal)
@@ -1534,6 +1534,7 @@ the byte END and quoted in STYLE if there is one; return the exit status."
   (name nil :type (or null string))
   (gid 0 :type (unsigned-byte 32)))
 
+(declaim (inline %read-user-entry %read-group-entry))
 (defun %read-user-entry (sap)
   "Return a USER-ENTRY of the struct passwd at SAP."
   (declare (type sb-sys:system-area-pointer sap))
@@ -2399,6 +2400,8 @@ Returns what BODY does, or NIL, leaving the errno, if there is no status."
          (when (zerop (%fstat ,fd ,status))
            ,@body)))))
 
+;; The 64-bit slots are boxed when read through their accessors.
+(declaim (sb-ext:muffle-conditions sb-ext:compiler-note))
 (defstruct (file-status (:copier nil)
                         (:predicate nil))
   "The fields of struct stat that programs keep after the call."
@@ -2406,11 +2409,14 @@ Returns what BODY does, or NIL, leaving the errno, if there is no status."
   (ino 0 :type (unsigned-byte 64))
   (mode 0 :type (unsigned-byte 32))
   (size 0 :type (signed-byte 64)))
+(declaim (sb-ext:unmuffle-conditions sb-ext:compiler-note))
 
 (declaim (inline %read-file-status))
 (defun %read-file-status (status)
   "Return a FILE-STATUS of the struct stat at STATUS."
-  (declare (type sb-sys:system-area-pointer status))
+  (declare (type sb-sys:system-area-pointer status)
+           ;; The 64-bit fields are boxed into the structure.
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
   (make-file-status :dev (st-dev status)
                     :ino (st-ino status)
                     :mode (st-mode status)
@@ -2434,6 +2440,8 @@ Returns what BODY does, or NIL, leaving the errno, if there is no status."
 (declaim (inline mode-type-p))
 (defun mode-type-p (mode type)
   "True if MODE, which may be NIL, is of a file of TYPE, an +S-IF...+ value."
+  (declare (type (or null (unsigned-byte 32)) mode)
+           (type fixnum type))
   (and mode (= (logand mode +s-ifmt+) type)))
 
 (defun order-group-ids (rgid egid others)
