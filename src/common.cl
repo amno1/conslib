@@ -79,6 +79,16 @@
 (defvar *usage-help-name* nil
   "When non-NIL, overrides the Try '--help' name in USAGE-FAILURE.")
 
+(defvar *signal-usage-errors* nil
+  "When true, USAGE-FAIL signals a USAGE-ERROR instead of exiting.")
+
+(define-condition usage-error (error)
+  ((message :initarg :message :reader usage-error-message
+            :documentation "What was wrong with the command line."))
+  (:documentation "A command line that a program cannot accept.")
+  (:report (lambda (condition stream)
+             (write-string (usage-error-message condition) stream))))
+
 (defvar *help-header*
   "Report bugs at git@github.com/amno1/consutils.
 GNU coreutils home page: <https://www.gnu.org/software/coreutils/>
@@ -888,6 +898,8 @@ option accepts one. Returns (VALUES ENTRY INLINE-VAL)."
 to *ERROR-OUTPUT*, flush, and exit via SB-EXT:EXIT with EXIT-CODE."
   ;; Format strings and rest args are dynamic at CLI error exit.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (when *signal-usage-errors*
+    (error 'usage-error :message (apply #'format nil control args)))
   (let ((err *error-output*))
     (format err "~a: " prefix)
     (apply #'format err control args)

@@ -215,6 +215,9 @@
    #:match-long-option
    #:match-long-option-arg
    #:usage-fail
+   #:usage-error
+   #:usage-error-message
+   #:*signal-usage-errors*
    #:write-try-help
    #:try-help-and-exit
    #:program-usage-failure
@@ -428,7 +431,9 @@
    #:full-writev
    #:repeat-pattern
    #:set-pipe-size
-   #:grow-pipe))
+   #:grow-pipe
+   #:call-with-output-fd
+   #:resolve-stream))
 
 (defpackage #:conslib.pool
   (:use #:cl)
