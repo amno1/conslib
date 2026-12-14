@@ -193,6 +193,11 @@ Only calls that already work during SBCL's startup are used here."
   (unless (ignored-at-start-p sb-unix:sigpipe)
     (sb-sys:enable-interrupt sb-unix:sigpipe :default)))
 
+(defun restore-sigterm ()
+  "Make SIGTERM kill the program, as it does a C program.  SBCL's own handler
+would make it exit with status 0 instead."
+  (sb-sys:enable-interrupt sb-unix:sigterm :default))
+
 (defun restore-ignored-signals ()
   "Ignore again those signals the program was started with ignored, where SBCL
 puts handlers of its own in their place, so that what is run from here
@@ -248,6 +253,7 @@ descriptor that was closed.  The program must see that one closed."
 (defmacro define-main ((name &key (error-code 1) (interrupt-code 130)
                               (usage-exit-code 1) usage-prefix usage-help-name
                               (handle-interrupt t) (reset-sigpipe t)
+                              (reset-sigterm t)
                               extra-handlers (entry "MAIN"))
                        &body dispatch)
   "Define the program's `main', or the function called ENTRY instead.
@@ -255,6 +261,7 @@ NAME is the fallback program name (string or form).
 DISPATCH is evaluated inside the standard prologue; its value is the exit
 status. EXTRA-HANDLERS, if supplied, is a list of handler-clause forms
 inserted into the outer HANDLER-CASE before the catch-all ERROR clause.
+Unless RESET-SIGTERM is false, SIGTERM kills the program, as in a C program.
 The program reads names as bytes."
   (let ((main-sym (intern entry *package*))
         (inv-sym  (find-symbol "*INVOCATION-NAME*" *package*)))
@@ -266,6 +273,8 @@ The program reads names as bytes."
         (use-byte-error-output)
         ,@(when reset-sigpipe
             '((restore-sigpipe)))
+        ,@(when reset-sigterm
+            '((restore-sigterm)))
         (restore-ignored-signals)
         (initialize-program-name ,name)
         ,@(when (and inv-sym (not (eq inv-sym '*invocation-name*)))
