@@ -2,7 +2,7 @@
 ;;; quotef-arg / quote-string
 
 (require :asdf)
-(pushnew (merge-pathnames "common/" (uiop:getcwd)) asdf:*central-registry*
+(pushnew (uiop:getcwd) asdf:*central-registry*
          :test #'equal)
 (asdf:load-system "consutils-common")
 

@@ -4,7 +4,7 @@
   (require :asdf)
   (require :sb-posix))
 
-(load (merge-pathnames "../../tests/common/gnu-test.cl" *load-truename*))
+(load (merge-pathnames "../../consutils/tests/common/gnu-test.cl" *load-truename*))
 
 (let* ((test-dir (make-pathname :directory (pathname-directory *load-truename*)))
        (common-dir (truename (merge-pathnames "../" test-dir))))
