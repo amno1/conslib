@@ -83,7 +83,8 @@
   (case (first node)
     (:char (or (not utf8) (< (the fixnum (second node)) 128)))
     ((:any :set :syntax :not-syntax) t)
-    (:seq (and (= (length (rest node)) 1) (simple-node-p (second node) utf8)))
+    (:seq (and (cdr node) (null (cddr node))
+         (simple-node-p (second node) utf8)))
     (t nil)))
 
 ;;; Nibble LUT helpers (shared with regex-prefilter.cl and regex-simd.cl)
@@ -753,9 +754,10 @@
   (declare (type insn insn)
            (type fixnum at)
            (type fixnum-vector addresses))
-  (- (aref addresses (insn-target-pos insn)) at))
+  (the fixnum (- (aref addresses (insn-target-pos insn)) at)))
 
 (defun u32 (number)
+  (declare (type (signed-byte 64) number))
   (logand number #xffffffff))
 
 (defun write-insn (insn words at addresses)
@@ -818,7 +820,9 @@
   (declare (type list node))
   (case (first node)
     (:group (%leading-atom (third node)))
-    (:seq (let ((first (find :empty (rest node) :key #'first :test-not #'eq)))
+    (:seq (let* ((items (rest node))
+                 (first (find :empty (the list items)
+                              :key #'first :test-not #'eq)))
             (and first (%leading-atom first))))
     (:repeat (destructuring-bind (body low high &rest more) (rest node)
                (declare (ignore more)
@@ -857,12 +861,13 @@ longest match; LONGEST asks for the longest match alone."
          (codes (pattern-codes pattern utf8))
          (pat-str (if (stringp pattern)
                       (coerce pattern 'simple-string)
-                      (map 'simple-string #'code-char pattern))))
+                      (map 'simple-string #'code-char (the ub8-vector pattern)))))
     (multiple-value-bind (ast group-count)
         (parse-regexp codes :dialect dialect :case-fold case-fold
                             :posix posix :utf8 utf8)
       (multiple-value-bind (insns consts counters)
           (generate-code ast case-fold utf8 multiline)
+        (declare (type adjustable-vector consts))
         (let ((regexp (make-compiled-regexp
                        :pattern pat-str
                        :dialect dialect
