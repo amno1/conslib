@@ -425,8 +425,10 @@
    #:null-sap
    #:alloc-pages
    #:full-write
+   #:full-writev
    #:repeat-pattern
-   #:set-pipe-size))
+   #:set-pipe-size
+   #:grow-pipe))
 
 (defpackage #:consutils.pool
   (:use #:cl)

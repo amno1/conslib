@@ -43,6 +43,12 @@
     (len sb-alien:unsigned-long)
     (flags sb-alien:unsigned-int)))
 
+(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (sb-alien:define-alien-routine ("writev" %writev) sb-alien:long
+    (fd sb-alien:int)
+    (iov sb-sys:system-area-pointer)
+    (iovcnt sb-alien:int)))
+
 (defmacro null-sap ()
   "Return a null system-area-pointer."
   `(sb-sys:int-sap 0))
@@ -105,5 +111,65 @@
         n
         (handler-case (sb-posix:fcntl fd +f-getpipe-sz+)
           (error () fallback)))))
+
+(defconstant +default-pipe-size+ 65536
+  "Pipe capacity assumed when F_GETPIPE_SZ is unavailable.")
+
+(defun grow-pipe (fd target)
+  "Try to enlarge pipe FD up to TARGET bytes without shrinking it.
+   Returns the resulting capacity, or +DEFAULT-PIPE-SIZE+ if unknown."
+  (declare (type fixnum fd target))
+  (let ((cur (handler-case (let ((n (sb-posix:fcntl fd +f-getpipe-sz+)))
+                             (and (> n 0) n))
+               (error () nil))))
+    (when (null cur)
+      (set-pipe-size fd target)
+      (return-from grow-pipe +default-pipe-size+))
+    (loop for want of-type fixnum = target then (ash want -1)
+          while (> want cur)
+          do (let ((now (set-pipe-size fd want)))
+               (when (> now cur)
+                 (return now)))
+          finally (return cur))))
+
+(defun full-writev (fd iov-sap count)
+  "Write all COUNT 64-bit struct iovec entries at IOV-SAP to FD, handling
+EINTR and partial writes.  Returns NIL on success or ERRNO."
+  (declare (type fixnum fd count)
+           (type sb-sys:system-area-pointer iov-sap)
+           (optimize (speed 3) (safety 0))
+           ;; The SAP is boxed at the full call to %WRITEV.
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((idx 0))
+    (declare (type fixnum idx))
+    (loop while (< idx count)
+          do (let ((n (%writev fd (sb-sys:sap+ iov-sap (ash idx 4))
+                            (- count idx))))
+               (declare (type fixnum n))
+               (cond
+                 ((> n 0)
+                  (let ((rem n))
+                    (declare (type fixnum rem))
+                    (loop while (and (plusp rem) (< idx count))
+                          for off of-type fixnum = (ash idx 4)
+                          for ilen of-type fixnum
+                              = (the fixnum
+                                     (sb-sys:sap-ref-64 iov-sap (+ off 8)))
+                          do (if (>= rem ilen)
+                                 (progn
+                                   (decf rem ilen)
+                                   (incf idx))
+                                 (let ((base (sb-sys:sap-ref-sap iov-sap off)))
+                                   (setf (sb-sys:sap-ref-sap iov-sap off)
+                                         (sb-sys:sap+ base rem)
+                                         (sb-sys:sap-ref-64 iov-sap
+                                                            (+ off 8))
+                                         (- ilen rem)
+                                         rem 0))))))
+                 ((= n 0)
+                  (return-from full-writev sb-posix:eio))
+                 ((/= (errno) sb-posix:eintr)
+                  (return-from full-writev (errno))))))
+    nil))
 
 ;;; io.cl ends here
