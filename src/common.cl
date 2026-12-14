@@ -395,7 +395,7 @@ for QUOTE-STRING."
   ;; The result is a boxed string.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (let* ((octets (%source->octets name))
-         (quoted (quote-string octets style 0 nil :colon colon)))
+         (quoted (quote-string octets style :colon colon)))
     (%finish-quoted-string quoted name)))
 
 (defun default-quoting-style ()
@@ -1440,7 +1440,7 @@ Returns NIL or an errno."
   (declare (type (simple-array (unsigned-byte 8) (*)) octets))
   ;; Quoting gives back a string of bytes of any length.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (out-octets (string-bytes (quote-string octets style 0 nil
+  (out-octets (string-bytes (quote-string octets style
                                           :escape-space nil))))
 
 (defun out-name (name &optional style)
@@ -2108,19 +2108,20 @@ When LOCALE is NIL, forces C-locale behavior (no UTF-8 multibyte passthrough)."
            (%write-single-quoted octets start end out)))))))
 
 (declaim (ftype (function ((simple-array (unsigned-byte 8) (*)) t
-                           &optional fixnum (or null fixnum)
-                           &key (:locale t) (:escape-space t) (:colon t))
+                           &key (:start fixnum) (:end (or null fixnum))
+                           (:locale t) (:escape-space t) (:colon t))
                           (values simple-string &optional))
                 quote-string)
          (ftype (function ((or string (vector (unsigned-byte 8))))
                           (values simple-string &optional))
                 quoteaf-arg quotef-arg))
-(defun quote-string (octets style &optional (start 0) end
-                     &key (locale t) (escape-space t) colon)
+(defun quote-string (octets style &key (start 0) end (locale t)
+                                    (escape-space t) colon)
   "Return OCTETS[START..END) quoted in gnulib quoting STYLE as a string.
-Pass :LOCALE NIL to force C-locale behavior for shell styles, and
-:ESCAPE-SPACE NIL to leave spaces bare in the :ESCAPE style, and :COLON T to
-have the shell styles quote a name with a colon."
+START is 0 and END is the length by default.  Pass :LOCALE NIL to force
+C-locale behavior for shell styles, :ESCAPE-SPACE NIL to leave spaces bare in
+the :ESCAPE style, and :COLON T to have the shell styles quote a name with a
+colon."
   (declare (type (simple-array (unsigned-byte 8) (*)) octets)
            (type fixnum start))
   (let ((end (or end (length octets))))
@@ -2171,7 +2172,8 @@ value stays empty, as printenv and env list the environment."
   (if (null quote-style)
       (byte-string octets)
       (flet ((quoted (start end)
-               (quote-string octets quote-style start end :escape-space nil)))
+               (quote-string octets quote-style :start start :end end
+                             :escape-space nil)))
         (let ((eq (position 61 octets))
               (len (length octets)))
           (if eq
