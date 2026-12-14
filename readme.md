@@ -32,6 +32,9 @@ Put this directory where ASDF finds it, and `(asdf:load-system
 make test
 ```
 
+`tests/test-quoting.lisp` is not in `make test`: it already fails 14 cases
+on non-ASCII names.
+
 `tests/test-common.cl` borrows a test helper from `consutils/tests/common`,
 so it needs `consutils` next to this directory.
 
