@@ -94,8 +94,6 @@
 (defconstant +spawn-off-packet+          344)
 (defconstant +spawn-spec-size+           352)
 
-(defconstant +o-cloexec+ #x80000)
-
 #+ (and sbcl x86-64 linux)
 (progn
   (defconstant +sys-write+           1)
@@ -114,8 +112,6 @@
   (defconstant +sys-exit-group+      231)
   (defconstant +sys-openat+          257)
 
-  (defconstant +sig-unblock+       1)
-  (defconstant +sig-setmask+       2)
   (defconstant +sigpipe-bit+       #x1000)  ; bit 12 -> SIGPIPE (13)
   (defconstant +sigchld-bit+       #x10000) ; bit 16 -> SIGCHLD (17)
   (defconstant +f-setfd+           2)
@@ -126,7 +122,6 @@
   (defconstant +eio+               5)
   (defconstant +enoexec+           8)
   (defconstant +eacces+            13)
-  (defconstant +einval+            22)
   (defconstant +eperm+             1)
   (defconstant +enotdir+           20)
   (defconstant +epipe+             32))
@@ -1169,8 +1164,6 @@ Returns (VALUES WARNINGS FATAL-STAGE FATAL-ERRNO)."
                    (setf fatal-stage tag
                          fatal-errno val))))
     (values (nreverse warnings) fatal-stage fatal-errno)))
-
-(defconstant +f-dupfd-cloexec+ #+linux 1030 #-linux sb-posix:f-dupfd)
 
 (defun %relocate-fd-above-2 (fd)
   "Move FD to >= 3 with FD_CLOEXEC if FD < 3.

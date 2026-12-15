@@ -40,7 +40,7 @@
   ((type :initform "cl")))
 
 (defsystem :conslib-common
-  :description "Shared utilities across consutils programs"
+  :description "The core of the shared libraries: system calls, status, quoting, locales"
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"
   :version "0.1.0"
@@ -51,6 +51,4 @@
                              (src "ffi")
                              (src "common")
                              (src "signals")
-                             (src "time-format")
-                             (src "popcount")
-                             (src "spawn")))))
+                             (src "popcount")))))
