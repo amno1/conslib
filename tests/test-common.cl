@@ -4,18 +4,19 @@
   (require :asdf)
   (require :sb-posix))
 
-(load (merge-pathnames "../../consutils/tests/common/gnu-test.cl" *load-truename*))
+(load (merge-pathnames "gnu-test.cl" *load-truename*))
 
 (let* ((test-dir (make-pathname :directory (pathname-directory *load-truename*)))
        (common-dir (truename (merge-pathnames "../" test-dir))))
   (pushnew common-dir asdf:*central-registry* :test #'equal)
-  (dolist (sys '("conslib-common" "conslib-io" "conslib-duration"
+  (dolist (sys '("conslib-common" "conslib-cli" "conslib-spawn"
+                 "conslib-time" "conslib-io" "conslib-duration"
                  "conslib-pool" "conslib-selinux" "conslib-terminal"
                  "conslib-util" "conslib-utmp"))
     (asdf:load-system sys)))
 
 (defpackage #:conslib.tests.common
-  (:use #:cl #:consutils.gnu-test))
+  (:use #:cl #:conslib.gnu-test))
 
 (in-package #:conslib.tests.common)
 
