@@ -17,7 +17,7 @@
 ;;; Commentary:
 
 ;;; Persistent worker thread pool and 64-byte-aligned scratch buffer cache
-;;; shared across consutils utilities and programmatic Lisp callers.
+;;; shared across the utilities and programmatic Lisp callers.
 ;;;
 ;;; Callers acquire a `lease` of currently idle persistent workers (lazily
 ;;; spawned up to *MAX-POOL-WORKERS*). Foreign scratch buffers attached to
@@ -183,7 +183,7 @@ Only called by W's own thread upon exiting %WORKER-LOOP."
   (let ((w (make-worker :busy-p t)))
     (setf (worker-thread w)
           (sb-thread:make-thread (lambda () (%worker-loop w))
-                                 :name "consutils-worker"))
+                                 :name "conslib-worker"))
     w))
 
 

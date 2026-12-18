@@ -6,10 +6,10 @@
          :test #'equal)
 (asdf:load-system "conslib-common")
 
-(defpackage #:consutils.quoting-test
+(defpackage #:conslib.quoting-test
   (:use #:cl))
 
-(in-package #:consutils.quoting-test)
+(in-package #:conslib.quoting-test)
 
 (defparameter *passed* 0)
 (defparameter *failed* 0)

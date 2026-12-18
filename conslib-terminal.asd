@@ -25,7 +25,7 @@
   ((type :initform "cl")))
 
 (defsystem :conslib-terminal
-  :description "Portable TTY/window-size helpers for consutils programs"
+  :description "Portable TTY/window-size helpers for command line programs"
   :author "Arthur Miller <arthur.miller@live.com>"
   :licence "GPLv3.0"
   :version "0.1.0"

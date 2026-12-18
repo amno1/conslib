@@ -16,7 +16,7 @@
 
 ;;; Commentary:
 
-;;; Small portable terminal surface shared across consutils programs:
+;;; Small portable terminal surface shared across the programs:
 ;;; isattyp, TIOCGWINSZ/TIOCSWINSZ ioctl window queries, and screen-columns.
 
 ;;; Code:
