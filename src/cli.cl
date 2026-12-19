@@ -53,14 +53,16 @@ There is NO WARRANTY, to the extent permitted by law.
 (defvar *version* "0.1.0"
   "The version every program reports.")
 
-(defun print-version-info (program authors &optional (stream *standard-output*))
+(defun print-version-info (program authors
+                           &optional (stream *standard-output*)
+                             (suite "CL consutils"))
   "Write PROGRAM's --version text to STREAM.  AUTHORS names who wrote the
-original program."
+original program, and SUITE the collection that PROGRAM belongs to."
   ;; The stream is of any kind.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (format stream "~a (CL consutils) ~a~%~a~%~
+  (format stream "~a (~a) ~a~%~a~%~
                   Original coreutils version written by ~a.~%"
-          program *version* *copyright-header* authors))
+          program suite *version* *copyright-header* authors))
 
 (defun initialize-program-name (&optional (default "consutils"))
   "Set *program-name* and *invocation-name* from argv[0], falling back to
