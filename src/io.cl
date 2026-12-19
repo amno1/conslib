@@ -71,17 +71,16 @@
    Returns NIL on success, or the errno of the failure."
   (declare (type fixnum fd n)
            (type sb-sys:system-area-pointer sap))
-  (let ((done 0))
-    (declare (type fixnum done))
-    (loop while (< done n)
-          do (let ((w (%write fd (sb-sys:sap+ sap done) (- n done))))
-               (declare (type fixnum w))
-               (cond ((> w 0) (incf done w))
-                     ((= w 0) (return-from full-write sb-posix:enospc))
-                     (t (let ((e (errno)))
-                          (unless (= e sb-posix:eintr)
-                            (return-from full-write e)))))))
-    nil))
+  (loop with done of-type fixnum = 0
+        while (< done n)
+        do (let ((w (%write fd (sb-sys:sap+ sap done) (- n done))))
+             (declare (type fixnum w))
+             (cond ((> w 0) (incf done w))
+                   ((= w 0) (return-from full-write sb-posix:enospc))
+                   (t (let ((e (errno)))
+                        (unless (= e sb-posix:eintr)
+                          (return-from full-write e))))))
+        finally (return nil)))
 
 (defun repeat-pattern (sap pattern-size buffer-size)
   "Fill the BUFFER-SIZE bytes at SAP with copies of its first
@@ -90,13 +89,12 @@
   (declare (type sb-sys:system-area-pointer sap)
            (type fixnum pattern-size buffer-size))
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((filled pattern-size))
-    (declare (type fixnum filled))
-    (loop while (< 0 filled buffer-size)
-          do (let ((chunk (min filled (- buffer-size filled))))
-               (declare (type fixnum chunk))
-               (sb-kernel:system-area-ub8-copy sap 0 sap filled chunk)
-               (incf filled chunk)))))
+  (loop with filled of-type fixnum = pattern-size
+        while (< 0 filled buffer-size)
+        do (let ((chunk (min filled (- buffer-size filled))))
+             (declare (type fixnum chunk))
+             (sb-kernel:system-area-ub8-copy sap 0 sap filled chunk)
+             (incf filled chunk))))
 
 (declaim (ftype (function (fixnum fixnum &key (:fallback fixnum))
                           (values fixnum &optional))
@@ -148,24 +146,23 @@ EINTR and partial writes.  Returns NIL on success or ERRNO."
                (declare (type fixnum n))
                (cond
                  ((> n 0)
-                  (let ((rem n))
-                    (declare (type fixnum rem))
-                    (loop while (and (plusp rem) (< idx count))
-                          for off of-type fixnum = (ash idx 4)
-                          for ilen of-type fixnum
-                              = (the fixnum
-                                     (sb-sys:sap-ref-64 iov-sap (+ off 8)))
-                          do (if (>= rem ilen)
-                                 (progn
-                                   (decf rem ilen)
-                                   (incf idx))
-                                 (let ((base (sb-sys:sap-ref-sap iov-sap off)))
-                                   (setf (sb-sys:sap-ref-sap iov-sap off)
-                                         (sb-sys:sap+ base rem)
-                                         (sb-sys:sap-ref-64 iov-sap
-                                                            (+ off 8))
-                                         (- ilen rem)
-                                         rem 0))))))
+                  (loop with rem of-type fixnum = n
+                        while (and (plusp rem) (< idx count))
+                        for off of-type fixnum = (ash idx 4)
+                        for ilen of-type fixnum
+                            = (the fixnum
+                                   (sb-sys:sap-ref-64 iov-sap (+ off 8)))
+                        do (if (>= rem ilen)
+                               (progn
+                                 (decf rem ilen)
+                                 (incf idx))
+                               (let ((base (sb-sys:sap-ref-sap iov-sap off)))
+                                 (setf (sb-sys:sap-ref-sap iov-sap off)
+                                       (sb-sys:sap+ base rem)
+                                       (sb-sys:sap-ref-64 iov-sap
+                                                          (+ off 8))
+                                       (- ilen rem)
+                                       rem 0)))))
                  ((= n 0)
                   (return-from full-writev sb-posix:eio))
                  ((/= (errno) sb-posix:eintr)

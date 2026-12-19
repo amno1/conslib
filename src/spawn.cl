@@ -930,11 +930,11 @@
 
 (defun envp-unset (entries name)
   "Return a new environment list from ENTRIES with NAME removed."
-  (let ((key (%arg->octets name)))
-    (loop for e in entries
-          for oct = (%arg->octets e)
-          unless (%env-entry-match-p oct key)
-            collect oct)))
+  (loop with key = (%arg->octets name)
+        for e in entries
+        for oct = (%arg->octets e)
+        unless (%env-entry-match-p oct key)
+          collect oct))
 
 (defun %getenv-octets (name)
   "Return the raw byte value of environment variable NAME, or NIL."
@@ -1152,18 +1152,18 @@ and flags."
 (defun %drain-status-pipe (read-fd pkt-sap)
   "Read all 8-byte status packets from READ-FD into PKT-SAP.
 Returns (VALUES WARNINGS FATAL-STAGE FATAL-ERRNO)."
-  (let ((warnings nil)
-        (fatal-stage nil)
-        (fatal-errno nil))
-    (loop while (%read-exact-packet read-fd pkt-sap)
-          do (let* ((word (sb-sys:signed-sap-ref-32 pkt-sap 0))
-                    (val (sb-sys:signed-sap-ref-32 pkt-sap 4))
-                    (tag (%stage-keyword (logand word +spawn-stage-mask+))))
-               (if (logtest word +spawn-pkt-warning+)
-                   (push (cons tag val) warnings)
-                   (setf fatal-stage tag
-                         fatal-errno val))))
-    (values (nreverse warnings) fatal-stage fatal-errno)))
+  (loop with warnings = nil
+        with fatal-stage = nil
+        with fatal-errno = nil
+        while (%read-exact-packet read-fd pkt-sap)
+        do (let* ((word (sb-sys:signed-sap-ref-32 pkt-sap 0))
+                  (val (sb-sys:signed-sap-ref-32 pkt-sap 4))
+                  (tag (%stage-keyword (logand word +spawn-stage-mask+))))
+             (if (logtest word +spawn-pkt-warning+)
+                 (push (cons tag val) warnings)
+                 (setf fatal-stage tag
+                       fatal-errno val)))
+        finally (return (values (nreverse warnings) fatal-stage fatal-errno))))
 
 (defun %relocate-fd-above-2 (fd)
   "Move FD to >= 3 with FD_CLOEXEC if FD < 3.
@@ -1624,15 +1624,15 @@ See the x86-64 Linux SPAWN-PROCESS docstring for the WAIT and return contract."
                                       (sb-ext:exit :code 125 :abort t))))))
                             (when (logtest flags +spawn-reset-signals+)
                               (sb-alien:with-alien ((old (array (sb-alien:unsigned 8) 152)))
-                                (let ((old-sap (sb-alien:alien-sap old)))
-                                  (loop for s from 1 to 64
-                                        when (and (/= s 9) (/= s 19)
-                                                  (zerop (%sigaction s (sb-sys:int-sap 0)
-                                                                     old-sap)))
-                                          do (let ((h (sb-sys:sap-int
-                                                       (sb-sys:sap-ref-sap old-sap 0))))
-                                               (when (> h 1)
-                                                 (%signal s (sb-sys:int-sap 0))))))))
+                                (loop with old-sap = (sb-alien:alien-sap old)
+                                      for s from 1 to 64
+                                      when (and (/= s 9) (/= s 19)
+                                                (zerop (%sigaction s (sb-sys:int-sap 0)
+                                                                   old-sap)))
+                                        do (let ((h (sb-sys:sap-int
+                                                     (sb-sys:sap-ref-sap old-sap 0))))
+                                             (when (> h 1)
+                                               (%signal s (sb-sys:int-sap 0)))))))
                             (loop for s from 1 to 64
                                   when (and (/= s 9) (/= s 19)
                                             (logbitp (1- s) default-sigmask))

@@ -399,10 +399,10 @@ empty ones unless KEEP-EMPTY is true."
     "A bit for each of the 128 ASCII codes, set for those of CHARACTERS."
     ;; Run once, while compiling.
     (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-    (let ((set (make-array 128 :element-type 'bit :initial-element 0)))
-      (loop for c across characters
-            do (setf (sbit set (char-code c)) 1))
-      set))
+    (loop with set = (make-array 128 :element-type 'bit :initial-element 0)
+          for c across characters
+          do (setf (sbit set (char-code c)) 1)
+          finally (return set)))
 
   (declaim (inline %ascii-member-p))
   (defun %ascii-member-p (code set)
@@ -442,14 +442,12 @@ empty ones unless KEEP-EMPTY is true."
 START + 1 characters when non-empty."
   (declare (type string string)
            (type fixnum start))
-  (let* ((s (cstr string))
-         (pos (or end (length s))))
-    (declare (type cstring s)
-             (type fixnum pos))
-    (loop while (and (> pos (1+ start))
-                     (path-separator-p (char s (1- pos))))
-          do (decf pos))
-    pos))
+  (loop with s of-type cstring = (cstr string)
+        with pos of-type fixnum = (or end (length s))
+        while (and (> pos (1+ start))
+                   (path-separator-p (char s (1- pos))))
+        do (decf pos)
+        finally (return pos)))
 
 (defun base-name-range (name)
   "Return (VALUES START END) of the last component of NAME with trailing
@@ -465,11 +463,10 @@ slashes excluded, or (0, 1) for all-slash names and (0, 0) for empty."
       (declare (type fixnum end))
       (when (path-separator-p (char p (1- end)))
         (return-from base-name-range (values 0 1)))
-      (let ((start (1- end)))
-        (declare (type fixnum start))
-        (loop while (and (>= start 0) (not (path-separator-p (char p start))))
-              do (decf start))
-        (values (1+ start) end)))))
+      (loop with start of-type fixnum = (1- end)
+            while (and (>= start 0) (not (path-separator-p (char p start))))
+            do (decf start)
+            finally (return (values (1+ start) end))))))
 
 (defun program-basename (path)
   "Extract the last path component of PATH, ignoring trailing slashes."

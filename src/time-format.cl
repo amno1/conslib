@@ -272,21 +272,19 @@ the epoch."
            (type nsec nsec))
   ;; The zone offset is a signed long.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((tm-mon (sb-sys:signed-sap-ref-32 tm-sap 16))
-        (tm-year (+ 1900 (sb-sys:signed-sap-ref-32 tm-sap 20)))
-        (tm-gmtoff (the fixnum (sb-sys:signed-sap-ref-64 tm-sap 40)))
-        (len (length format))
-        (i 0))
-    (declare (type (signed-byte 32) tm-mon tm-year)
-             (type fixnum len i))
-    (loop while (< i len)
-          for pct = (position #\% format :start i)
-          for lit-end of-type fixnum = (or pct len)
-          do (when (> lit-end i)
-               (write-string format out :start i :end lit-end))
-             (setf i (if pct
-                         (%emit-directive out format pct len tm-sap sec nsec
-                                          tm-mon tm-year tm-gmtoff)
-                         lit-end)))))
+  (loop with tm-mon of-type (signed-byte 32) = (sb-sys:signed-sap-ref-32 tm-sap 16)
+        with tm-year of-type (signed-byte 32) = (+ 1900 (sb-sys:signed-sap-ref-32 tm-sap 20))
+        with tm-gmtoff = (the fixnum (sb-sys:signed-sap-ref-64 tm-sap 40))
+        with len of-type fixnum = (length format)
+        with i of-type fixnum = 0
+        while (< i len)
+        for pct = (position #\% format :start i)
+        for lit-end of-type fixnum = (or pct len)
+        do (when (> lit-end i)
+             (write-string format out :start i :end lit-end))
+           (setf i (if pct
+                       (%emit-directive out format pct len tm-sap sec nsec
+                                        tm-mon tm-year tm-gmtoff)
+                       lit-end))))
 
 ;;; time-format.cl ends here
