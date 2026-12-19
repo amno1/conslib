@@ -47,11 +47,12 @@ Currently this is Linux and SBCL only library, it is a hard requirement. Lots of
 internal SBCL is used along VOPs and inlined assembly were needed.
 
 Library-wise you will need a small library of mine called
-[character-classes](https://github.com/amno1/character-classes) and ASDF to build it.
+[character-classes](https://github.com/amno1/character-classes) and ASDF to
+build it.
 
 ## Using it
 
-Put this directory where ASDF finds it, and ``(asdf:load-system :conslib-common)``,
+Put this directory where ASDF finds it, and `(asdf:load-system :conslib-common)`,
 for example.
 
 ## Tests
