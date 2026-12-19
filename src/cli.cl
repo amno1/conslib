@@ -57,9 +57,8 @@ There is NO WARRANTY, to the extent permitted by law.
                            &optional (stream *standard-output*)
                              (suite "CL consutils")
                              (origin "coreutils"))
-  "Write PROGRAM's --version text to STREAM.  AUTHORS names who wrote the
-original program, ORIGIN what that is a version of, and SUITE the collection
-that PROGRAM belongs to."
+  "Write the --version text of PROGRAM to STREAM.  SUITE is the collection it is
+in, ORIGIN the program it clones, and AUTHORS wrote that."
   ;; The stream is of any kind.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (format stream "~a (~a) ~a~%~a~%~
