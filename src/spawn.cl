@@ -1236,6 +1236,21 @@ Returns (VALUES CAND-SAP ARGV-SAP ENVP-SAP SH-PATH-SAP SH-ARGV-SAP POOL)."
       (setf (sb-sys:sap-ref-64 sap 0) +sigchld-bit+)
       (%sigprocmask +sig-unblock+ sap (sb-sys:int-sap 0)))))
 
+(defun %collect-spawn (pid read-fd pkt-sap wait)
+  "Read what the child PID reported on READ-FD, and wait for it when WAIT is
+true.  Returns what SPAWN-PROCESS returns."
+  (multiple-value-bind (warnings fatal-stage fatal-errno)
+      (%drain-status-pipe read-fd pkt-sap)
+    (cond
+      (fatal-stage
+       (wait-process pid)
+       (values nil fatal-stage fatal-errno warnings))
+      (wait
+       (multiple-value-bind (status sig werr) (wait-process pid)
+         (values status sig werr warnings)))
+      (t
+       (values pid nil nil warnings)))))
+
 #+ (and sbcl x86-64 linux)
 (defun %make-spawn-spec (pool)
   "Allocate a zeroed spawn spec, which is recorded in the box POOL so that it
@@ -1486,6 +1501,222 @@ Returns 4 values:
             (when (>= read-fd 0) (%close read-fd))))))))
 
 #- (and sbcl x86-64 linux)
+(defun %send-pkt (write-fd pkt-sap stage code warn-p)
+  "Write a status packet for STAGE and the error number CODE to the pipe
+WRITE-FD.  WARN-P marks it as a warning, which does not stop the spawn."
+  (setf (sb-sys:signed-sap-ref-32 pkt-sap 0)
+        (logior stage (if warn-p +spawn-pkt-warning+ 0))
+        (sb-sys:signed-sap-ref-32 pkt-sap 4) code)
+  (%write write-fd pkt-sap 8))
+
+#- (and sbcl x86-64 linux)
+(defun %child-fail (write-fd pkt-sap stage code)
+  "In the child: report that STAGE failed with CODE, and exit."
+  (%send-pkt write-fd pkt-sap stage code nil)
+  (sb-ext:exit :code 125 :abort t))
+
+#- (and sbcl x86-64 linux)
+(defun %child-setpgid (flags write-fd pkt-sap)
+  "In the child: make it the leader of a new process group if FLAGS say so."
+  (when (and (logtest flags +spawn-setpgid+)
+             (< (%setpgid 0 0) 0))
+    (%child-fail write-fd pkt-sap +spawn-stage-setpgid+ (errno))))
+
+#- (and sbcl x86-64 linux)
+(defun %child-devnull (flags devnull-path write-fd pkt-sap)
+  "In the child: open DEVNULL-PATH as standard input if FLAGS say so."
+  (when (and (logtest flags +spawn-open-devnull+) devnull-path)
+    (let ((fd (%open devnull-path 1 0)))
+      (when (< fd 0)
+        (%child-fail write-fd pkt-sap +spawn-stage-devnull+ (errno)))
+      (when (/= fd 0)
+        (when (< (%dup2 fd 0) 0)
+          (%child-fail write-fd pkt-sap +spawn-stage-dup2+ (errno)))
+        (%close fd)))))
+
+#- (and sbcl x86-64 linux)
+(defun %child-open-nohup (path1 path2 write-fd pkt-sap)
+  "In the child: open the nohup file PATH1, or PATH2 if that fails, with the
+umask cleared.  Returns the descriptor and which of the two paths was used."
+  (let ((saved-umask (sb-posix:umask 0))
+        (fd -1)
+        (idx 0))
+    (unwind-protect
+         (progn
+           (setf fd (%open path1 #x441 #o600))
+           (when (< fd 0)
+             (let ((e1 (errno)))
+               (cond
+                 (path2
+                  (setf fd (%open path2 #x441 #o600)
+                        idx 1)
+                  (when (< fd 0)
+                    (let ((e2 (errno)))
+                      (%send-pkt write-fd pkt-sap +spawn-stage-open+ e1 t)
+                      (%child-fail write-fd pkt-sap +spawn-stage-open+
+                                   e2))))
+                 (t
+                  (%child-fail write-fd pkt-sap +spawn-stage-open+ e1))))))
+      (sb-posix:umask saved-umask))
+    (values fd idx)))
+
+#- (and sbcl x86-64 linux)
+(defun %child-nohup (flags nohup-path1 nohup-path2 write-fd pkt-sap)
+  "In the child: open the nohup file and point the descriptors that FLAGS name
+at it."
+  (when (and (logtest flags +spawn-open-nohup+) nohup-path1)
+    (multiple-value-bind (fd idx)
+        (%child-open-nohup nohup-path1 nohup-path2 write-fd pkt-sap)
+      (%send-pkt write-fd pkt-sap +spawn-stage-nohup-file+ idx t)
+      (let ((out-p (logtest flags +spawn-nohup-dup-stdout+))
+            (err-p (logtest flags +spawn-nohup-dup-stderr+)))
+        (when (and out-p (/= fd 1)) (%dup2 fd 1))
+        (when (and err-p (/= fd 2)) (%dup2 fd 2))
+        (unless (or (and (= fd 1) out-p) (and (= fd 2) err-p))
+          (%close fd))))))
+
+#- (and sbcl x86-64 linux)
+(defun %child-openat-ops (openat-ops write-fd pkt-sap)
+  "In the child: open each (PATH OFLAGS MODE DST-FD) of OPENAT-OPS with the
+umask cleared, and move the descriptor to DST-FD."
+  (dolist (spec openat-ops)
+    (destructuring-bind (path oflags mode dst-fd) spec
+      (let ((saved-umask (sb-posix:umask 0))
+            (fd -1))
+        (unwind-protect
+             (setf fd (%open path oflags mode))
+          (sb-posix:umask saved-umask))
+        (when (< fd 0)
+          (%child-fail write-fd pkt-sap +spawn-stage-open+ (errno)))
+        (when (and (>= dst-fd 0) (/= fd dst-fd))
+          (when (< (%dup2 fd dst-fd) 0)
+            (%close fd)
+            (%child-fail write-fd pkt-sap +spawn-stage-dup2+ (errno)))
+          (%close fd))))))
+
+#- (and sbcl x86-64 linux)
+(defun %child-fd-ops (fd-ops write-fd pkt-sap)
+  "In the child: apply the (SRC . DST) descriptor pairs of FD-OPS."
+  (dolist (pair fd-ops)
+    (let ((src (car pair))
+          (dst (cdr pair)))
+      (if (= src dst)
+          (sb-posix:fcntl src sb-posix:f-setfd 0)
+          (when (< (%dup2 src dst) 0)
+            (%child-fail write-fd pkt-sap +spawn-stage-dup2+ (errno)))))))
+
+#- (and sbcl x86-64 linux)
+(defun %child-chdir (chdir write-fd pkt-sap)
+  "In the child: change to the directory CHDIR, if there is one."
+  (when chdir
+    (handler-case (sb-posix:chdir chdir)
+      (sb-posix:syscall-error (c)
+        (%child-fail write-fd pkt-sap +spawn-stage-chdir+
+                     (sb-posix:syscall-errno c))))))
+
+#- (and sbcl x86-64 linux)
+(defun %child-priority (flags priority write-fd pkt-sap)
+  "In the child: set the priority if FLAGS say so.  Not being allowed to is
+only a warning."
+  (when (logtest flags +spawn-set-priority+)
+    (clear-errno)
+    (when (= (%setpriority 0 0 priority) -1)
+      (let ((e (errno)))
+        (if (or (= e sb-posix:eacces) (= e sb-posix:eperm))
+            (%send-pkt write-fd pkt-sap +spawn-stage-setpriority+ e t)
+            (%child-fail write-fd pkt-sap +spawn-stage-setpriority+ e))))))
+
+#- (and sbcl x86-64 linux)
+(defun %child-exec-context (exec-context write-fd pkt-sap)
+  "In the child: set the SELinux context for the exec to EXEC-CONTEXT."
+  (when exec-context
+    (let ((con-fd (%open "/proc/thread-self/attr/exec" 1 0)))
+      (when (< con-fd 0)
+        (setf con-fd (%open "/proc/self/attr/exec" 1 0)))
+      (when (< con-fd 0)
+        (%child-fail write-fd pkt-sap +spawn-stage-setexeccon+ (errno)))
+      (let* ((coct (%assert-no-nuls (%arg->octets exec-context)
+                                    "exec-context"))
+             (cbuf (make-array (1+ (length coct))
+                               :element-type '(unsigned-byte 8)
+                               :initial-element 0)))
+        (replace cbuf coct)
+        (multiple-value-bind (nw werr)
+            (sb-sys:with-pinned-objects (cbuf)
+              (loop for n = (%write con-fd (sb-sys:vector-sap cbuf)
+                                    (length cbuf))
+                    for e = (if (< n 0) (errno) 0)
+                    while (and (< n 0) (= e sb-posix:eintr))
+                    finally (return (values n e))))
+          (%close con-fd)
+          (unless (= nw (length cbuf))
+            (%child-fail write-fd pkt-sap +spawn-stage-setexeccon+
+                         (if (< nw 0) werr sb-posix:eio))))))))
+
+#- (and sbcl x86-64 linux)
+(defun %child-signals (flags default-sigmask ignore-sigmask)
+  "In the child: reset the signal handlers that FLAGS and the masks name.
+DEFAULT-SIGMASK gets the default action and IGNORE-SIGMASK is ignored."
+  (when (logtest flags +spawn-reset-signals+)
+    (sb-alien:with-alien ((old (array (sb-alien:unsigned 8) 152)))
+      (loop with old-sap = (sb-alien:alien-sap old)
+            for s from 1 to 64
+            when (and (/= s 9) (/= s 19)
+                      (zerop (%sigaction s (sb-sys:int-sap 0) old-sap)))
+              do (let ((h (sb-sys:sap-int (sb-sys:sap-ref-sap old-sap 0))))
+                   (when (> h 1)
+                     (%signal s (sb-sys:int-sap 0)))))))
+  (loop for s from 1 to 64
+        when (and (/= s 9) (/= s 19) (logbitp (1- s) default-sigmask))
+          do (%signal s (sb-sys:int-sap 0)))
+  (loop for s from 1 to 64
+        when (and (/= s 9) (/= s 19) (logbitp (1- s) ignore-sigmask))
+          do (%signal s (sb-sys:int-sap 1))))
+
+#- (and sbcl x86-64 linux)
+(defun %child-block-signals (block-sigmask write-fd pkt-sap)
+  "In the child: block the signals in BLOCK-SIGMASK."
+  (when (plusp block-sigmask)
+    (sb-alien:with-alien ((bmask (array (sb-alien:unsigned 64) 16)))
+      (let ((bsap (sb-alien:alien-sap bmask)))
+        (%sigemptyset bsap)
+        (loop for s from 1 to 64
+              when (logbitp (1- s) block-sigmask)
+                do (%sigaddset bsap s))
+        (when (< (%sigprocmask 0 bsap (sb-sys:int-sap 0)) 0)
+          (%child-fail write-fd pkt-sap +spawn-stage-sigmask+ (errno)))))))
+
+#- (and sbcl x86-64 linux)
+(defun %child-execve (cand-sap argv-sap envp-sap sh-path-sap sh-argv-sap
+                      write-fd pkt-sap)
+  "In the child: try each candidate path in turn, falling back to /bin/sh for
+a file that is not executable by itself.  Only returns by exiting."
+  (let ((saved-err nil)
+        (final-err nil))
+    (loop for i of-type fixnum from 0
+          for cpath = (sb-sys:sap-ref-sap cand-sap (* i sb-vm:n-word-bytes))
+          until (zerop (sb-sys:sap-int cpath))
+          do (%execve cpath argv-sap envp-sap)
+             (let ((e (errno)))
+               (cond
+                 ((= e sb-posix:enoexec)
+                  (setf (sb-sys:sap-ref-sap sh-argv-sap sb-vm:n-word-bytes)
+                        cpath)
+                  (%execve sh-path-sap sh-argv-sap envp-sap)
+                  (setf final-err (errno))
+                  (return))
+                 ((= e sb-posix:enoent))
+                 ((or (= e sb-posix:enotdir) (= e sb-posix:eacces))
+                  (unless saved-err
+                    (setf saved-err e)))
+                 (t
+                  (setf final-err e)
+                  (return)))))
+    (let ((err (or final-err saved-err sb-posix:enoent)))
+      (%send-pkt write-fd pkt-sap +spawn-stage-execve+ err nil)
+      (sb-ext:exit :code (if (= err sb-posix:enoent) 127 126) :abort t))))
+
+#- (and sbcl x86-64 linux)
 (defun spawn-process (command &key (flags +spawn-reset-signals+)
                                    (priority 0)
                                    argv0
@@ -1517,223 +1748,46 @@ See the x86-64 Linux SPAWN-PROCESS docstring for the WAIT and return contract."
           (when (< rfd 0)
             (return-from spawn-process (values nil :pipe perr nil)))
           (setf read-fd rfd write-fd wfd))
-        (flet ((write-pkt (stage code warn-p)
-                 (setf (sb-sys:signed-sap-ref-32 pkt-sap 0)
-                       (logior stage (if warn-p +spawn-pkt-warning+ 0))
-                       (sb-sys:signed-sap-ref-32 pkt-sap 4) code)
-                 (%write write-fd pkt-sap 8)))
-          (unwind-protect
-               (multiple-value-bind
-                     (cand-sap argv-sap envp-sap sh-path-sap sh-argv-sap
-                      next-pool)
-                   (%alloc-exec-tables prog-oct argv-octs environment
-                                       env-supplied-p pool)
-                 (setf pool next-pool)
-                 (let ((pid (fork-single-threaded)))
-                   (cond
-                     ((< pid 0)
-                      (return-from spawn-process (values nil :fork (errno) nil)))
-                     ((zerop pid)
-                      (when (>= read-fd 0) (%close read-fd))
-                      (handler-case
-                          (progn
-                            (when (logtest flags +spawn-setpgid+)
-                              (when (< (%setpgid 0 0) 0)
-                                (write-pkt +spawn-stage-setpgid+ (errno) nil)
-                                (sb-ext:exit :code 125 :abort t)))
-                            (when (and (logtest flags +spawn-open-devnull+)
-                                       devnull-path)
-                              (let ((fd (%open devnull-path 1 0)))
-                                (when (< fd 0)
-                                  (write-pkt +spawn-stage-devnull+ (errno) nil)
-                                  (sb-ext:exit :code 125 :abort t))
-                                (when (/= fd 0)
-                                  (when (< (%dup2 fd 0) 0)
-                                    (write-pkt +spawn-stage-dup2+ (errno) nil)
-                                    (sb-ext:exit :code 125 :abort t))
-                                  (%close fd))))
-                            (when (and (logtest flags +spawn-open-nohup+)
-                                       nohup-path1)
-                              (let ((saved-umask (sb-posix:umask 0))
-                                    (fd -1)
-                                    (idx 0)
-                                    (e1 0))
-                                (unwind-protect
-                                     (progn
-                                       (setf fd (%open nohup-path1 #x441 #o600))
-                                       (when (< fd 0)
-                                         (setf e1 (errno))
-                                         (if nohup-path2
-                                             (progn
-                                               (setf fd (%open nohup-path2 #x441 #o600)
-                                                     idx 1)
-                                               (when (< fd 0)
-                                                 (let ((e2 (errno)))
-                                                   (write-pkt +spawn-stage-open+ e1 t)
-                                                   (write-pkt +spawn-stage-open+ e2 nil)
-                                                   (sb-ext:exit :code 125 :abort t))))
-                                             (progn
-                                               (write-pkt +spawn-stage-open+ e1 nil)
-                                               (sb-ext:exit :code 125 :abort t)))))
-                                  (sb-posix:umask saved-umask))
-                                (write-pkt +spawn-stage-nohup-file+ idx t)
-                                (when (logtest flags +spawn-nohup-dup-stdout+)
-                                  (when (/= fd 1) (%dup2 fd 1)))
-                                (when (logtest flags +spawn-nohup-dup-stderr+)
-                                  (when (/= fd 2) (%dup2 fd 2)))
-                                (unless (or (and (= fd 1)
-                                                 (logtest flags +spawn-nohup-dup-stdout+))
-                                            (and (= fd 2)
-                                                 (logtest flags +spawn-nohup-dup-stderr+)))
-                                  (%close fd))))
-                            (dolist (spec openat-ops)
-                              (destructuring-bind (path oflags mode dst-fd) spec
-                                (let ((saved-umask (sb-posix:umask 0))
-                                      (fd -1))
-                                  (unwind-protect
-                                       (setf fd (%open path oflags mode))
-                                    (sb-posix:umask saved-umask))
-                                  (when (< fd 0)
-                                    (write-pkt +spawn-stage-open+ (errno) nil)
-                                    (sb-ext:exit :code 125 :abort t))
-                                  (when (and (>= dst-fd 0) (/= fd dst-fd))
-                                    (when (< (%dup2 fd dst-fd) 0)
-                                      (%close fd)
-                                      (write-pkt +spawn-stage-dup2+ (errno) nil)
-                                      (sb-ext:exit :code 125 :abort t))
-                                    (%close fd)))))
-                            (dolist (pair fd-ops)
-                              (let ((src (car pair))
-                                    (dst (cdr pair)))
-                                (if (= src dst)
-                                    (sb-posix:fcntl src sb-posix:f-setfd 0)
-                                    (when (< (%dup2 src dst) 0)
-                                      (write-pkt +spawn-stage-dup2+ (errno) nil)
-                                      (sb-ext:exit :code 125 :abort t)))))
-                            (when chdir
-                              (handler-case (sb-posix:chdir chdir)
-                                (sb-posix:syscall-error (c)
-                                  (write-pkt +spawn-stage-chdir+
-                                             (sb-posix:syscall-errno c) nil)
-                                  (sb-ext:exit :code 125 :abort t))))
-                            (when (logtest flags +spawn-set-priority+)
-                              (clear-errno)
-                              (when (= (%setpriority 0 0 priority) -1)
-                                (let ((e (errno)))
-                                  (cond
-                                    ((or (= e sb-posix:eacces)
-                                         (= e sb-posix:eperm))
-                                     (write-pkt +spawn-stage-setpriority+ e t))
-                                    (t
-                                     (write-pkt +spawn-stage-setpriority+ e nil)
-                                     (sb-ext:exit :code 125 :abort t))))))
-                            (when exec-context
-                              (let ((con-fd (%open "/proc/thread-self/attr/exec" 1 0)))
-                                (when (< con-fd 0)
-                                  (setf con-fd (%open "/proc/self/attr/exec" 1 0)))
-                                (when (< con-fd 0)
-                                  (write-pkt +spawn-stage-setexeccon+ (errno) nil)
-                                  (sb-ext:exit :code 125 :abort t))
-                                (let* ((coct (%assert-no-nuls (%arg->octets exec-context)
-                                                              "exec-context"))
-                                       (cbuf (make-array (1+ (length coct))
-                                                         :element-type '(unsigned-byte 8)
-                                                         :initial-element 0)))
-                                  (replace cbuf coct)
-                                  (multiple-value-bind (nw werr)
-                                      (sb-sys:with-pinned-objects (cbuf)
-                                        (loop for n = (%write con-fd
-                                                              (sb-sys:vector-sap cbuf)
-                                                              (length cbuf))
-                                              for e = (if (< n 0) (errno) 0)
-                                              while (and (< n 0) (= e sb-posix:eintr))
-                                              finally (return (values n e))))
-                                    (%close con-fd)
-                                    (unless (= nw (length cbuf))
-                                      (write-pkt +spawn-stage-setexeccon+
-                                                 (if (< nw 0) werr sb-posix:eio)
-                                                 nil)
-                                      (sb-ext:exit :code 125 :abort t))))))
-                            (when (logtest flags +spawn-reset-signals+)
-                              (sb-alien:with-alien ((old (array (sb-alien:unsigned 8) 152)))
-                                (loop with old-sap = (sb-alien:alien-sap old)
-                                      for s from 1 to 64
-                                      when (and (/= s 9) (/= s 19)
-                                                (zerop (%sigaction s (sb-sys:int-sap 0)
-                                                                   old-sap)))
-                                        do (let ((h (sb-sys:sap-int
-                                                     (sb-sys:sap-ref-sap old-sap 0))))
-                                             (when (> h 1)
-                                               (%signal s (sb-sys:int-sap 0)))))))
-                            (loop for s from 1 to 64
-                                  when (and (/= s 9) (/= s 19)
-                                            (logbitp (1- s) default-sigmask))
-                                    do (%signal s (sb-sys:int-sap 0)))
-                            (loop for s from 1 to 64
-                                  when (and (/= s 9) (/= s 19)
-                                            (logbitp (1- s) eff-ign))
-                                    do (%signal s (sb-sys:int-sap 1)))
-                            (when (plusp block-sigmask)
-                              (sb-alien:with-alien ((bmask (array (sb-alien:unsigned 64) 16)))
-                                (let ((bsap (sb-alien:alien-sap bmask)))
-                                  (%sigemptyset bsap)
-                                  (loop for s from 1 to 64
-                                        when (logbitp (1- s) block-sigmask)
-                                          do (%sigaddset bsap s))
-                                  (when (< (%sigprocmask 0 bsap (sb-sys:int-sap 0)) 0)
-                                    (write-pkt +spawn-stage-sigmask+ (errno) nil)
-                                    (sb-ext:exit :code 125 :abort t)))))
-                            (let ((saved-err nil)
-                                  (final-err nil))
-                              (loop for i of-type fixnum from 0
-                                    for cpath = (sb-sys:sap-ref-sap
-                                                 cand-sap (* i sb-vm:n-word-bytes))
-                                    until (zerop (sb-sys:sap-int cpath))
-                                    do (%execve cpath argv-sap envp-sap)
-                                       (let ((e (errno)))
-                                         (cond
-                                           ((= e sb-posix:enoexec)
-                                            (setf (sb-sys:sap-ref-sap
-                                                   sh-argv-sap sb-vm:n-word-bytes)
-                                                  cpath)
-                                            (%execve sh-path-sap sh-argv-sap envp-sap)
-                                            (setf final-err (errno))
-                                            (return))
-                                           ((= e sb-posix:enoent))
-                                           ((or (= e sb-posix:enotdir)
-                                                (= e sb-posix:eacces))
-                                            (unless saved-err
-                                              (setf saved-err e)))
-                                           (t
-                                            (setf final-err e)
-                                            (return)))))
-                              (let ((err (or final-err saved-err sb-posix:enoent)))
-                                (write-pkt +spawn-stage-execve+ err nil)
-                                (sb-ext:exit :code (if (= err sb-posix:enoent)
-                                                       127 126)
-                                             :abort t))))
-                        (error ()
-                          (sb-ext:exit :code 125 :abort t))))
-                     (t
-                      (dolist (a pool)
-                        (sb-alien:free-alien a))
-                      (setf pool nil)
-                      (when (>= write-fd 0) (%close write-fd) (setf write-fd -1))
-                      (multiple-value-bind (warnings fatal-stage fatal-errno)
-                          (%drain-status-pipe read-fd pkt-sap)
-                        (cond
-                          (fatal-stage
-                           (wait-process pid)
-                           (values nil fatal-stage fatal-errno warnings))
-                          (wait
-                           (multiple-value-bind (status sig werr)
-                               (wait-process pid)
-                             (values status sig werr warnings)))
-                          (t
-                           (values pid nil nil warnings))))))))
-            (dolist (a pool)
-              (sb-alien:free-alien a))
-            (when (>= write-fd 0) (%close write-fd))
-            (when (>= read-fd 0) (%close read-fd))))))))
+        (unwind-protect
+             (multiple-value-bind
+                   (cand-sap argv-sap envp-sap sh-path-sap sh-argv-sap
+                    next-pool)
+                 (%alloc-exec-tables prog-oct argv-octs environment
+                                     env-supplied-p pool)
+               (setf pool next-pool)
+               (let ((pid (fork-single-threaded)))
+                 (cond
+                   ((< pid 0)
+                    (return-from spawn-process (values nil :fork (errno) nil)))
+                   ((zerop pid)
+                    (when (>= read-fd 0) (%close read-fd))
+                    (handler-case
+                        (progn
+                          (%child-setpgid flags write-fd pkt-sap)
+                          (%child-devnull flags devnull-path write-fd pkt-sap)
+                          (%child-nohup flags nohup-path1 nohup-path2
+                                        write-fd pkt-sap)
+                          (%child-openat-ops openat-ops write-fd pkt-sap)
+                          (%child-fd-ops fd-ops write-fd pkt-sap)
+                          (%child-chdir chdir write-fd pkt-sap)
+                          (%child-priority flags priority write-fd pkt-sap)
+                          (%child-exec-context exec-context write-fd pkt-sap)
+                          (%child-signals flags default-sigmask eff-ign)
+                          (%child-block-signals block-sigmask write-fd pkt-sap)
+                          (%child-execve cand-sap argv-sap envp-sap
+                                         sh-path-sap sh-argv-sap
+                                         write-fd pkt-sap))
+                      (error ()
+                        (sb-ext:exit :code 125 :abort t))))
+                   (t
+                    (dolist (a pool)
+                      (sb-alien:free-alien a))
+                    (setf pool nil)
+                    (when (>= write-fd 0) (%close write-fd) (setf write-fd -1))
+                    (%collect-spawn pid read-fd pkt-sap wait)))))
+          (dolist (a pool)
+            (sb-alien:free-alien a))
+          (when (>= write-fd 0) (%close write-fd))
+          (when (>= read-fd 0) (%close read-fd)))))))
 
 ;;; spawn.cl ends here
