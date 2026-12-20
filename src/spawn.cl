@@ -1237,6 +1237,158 @@ Returns (VALUES CAND-SAP ARGV-SAP ENVP-SAP SH-PATH-SAP SH-ARGV-SAP POOL)."
       (%sigprocmask +sig-unblock+ sap (sb-sys:int-sap 0)))))
 
 #+ (and sbcl x86-64 linux)
+(defun %make-spawn-spec (pool)
+  "Allocate a zeroed spawn spec, which is recorded in the box POOL so that it
+is freed with the other foreign memory.  Returns its pointer."
+  (let* ((spec (sb-alien:make-alien (sb-alien:unsigned 64)
+                                    (/ +spawn-spec-size+ 8)))
+         (sap (sb-alien:alien-sap spec)))
+    (push spec (car pool))
+    (dotimes (i (/ +spawn-spec-size+ 8))
+      (setf (sb-sys:sap-ref-64 sap (* i 8)) 0))
+    sap))
+
+#+ (and sbcl x86-64 linux)
+(defun %set-spec-exec-tables (spec-sap pool prog-oct argv-octs environment
+                              env-supplied-p)
+  "Store the tables of candidate paths, argv, envp and /bin/sh in the spec."
+  (multiple-value-bind (cand-sap argv-sap envp-sap sh-path-sap sh-argv-sap
+                        next-pool)
+      (%alloc-exec-tables prog-oct argv-octs environment env-supplied-p
+                          (car pool))
+    (setf (car pool) next-pool
+          (sb-sys:sap-ref-64 spec-sap +spawn-off-candidates+)
+          (sb-sys:sap-int cand-sap)
+          (sb-sys:sap-ref-64 spec-sap +spawn-off-argv+)
+          (sb-sys:sap-int argv-sap)
+          (sb-sys:sap-ref-64 spec-sap +spawn-off-envp+)
+          (sb-sys:sap-int envp-sap)
+          (sb-sys:sap-ref-64 spec-sap +spawn-off-sh-path+)
+          (sb-sys:sap-int sh-path-sap)
+          (sb-sys:sap-ref-64 spec-sap +spawn-off-sh-argv+)
+          (sb-sys:sap-int sh-argv-sap))))
+
+#+ (and sbcl x86-64 linux)
+(defun %set-spec-fd-ops (spec-sap pool fd-ops)
+  "Store the list FD-OPS of (SRC . DST) descriptor pairs in the spec."
+  (when fd-ops
+    (let* ((cnt (length fd-ops))
+           (ops (sb-alien:make-alien (sb-alien:signed 64) (* 2 cnt)))
+           (ops-sap (sb-alien:alien-sap ops)))
+      (push ops (car pool))
+      (loop for (src . dst) in fd-ops
+            for i of-type fixnum from 0
+            do (setf (sb-sys:signed-sap-ref-64 ops-sap (* i 16)) src
+                     (sb-sys:signed-sap-ref-64 ops-sap (+ (* i 16) 8)) dst))
+      (setf (sb-sys:sap-ref-64 spec-sap +spawn-off-fd-ops+)
+            (sb-sys:sap-int ops-sap)
+            (sb-sys:sap-ref-64 spec-sap +spawn-off-fd-op-count+)
+            cnt))))
+
+#+ (and sbcl x86-64 linux)
+(defun %set-spec-openat-ops (spec-sap pool openat-ops)
+  "Store the list OPENAT-OPS of (PATH OFLAGS MODE DST-FD) files in the spec."
+  (when openat-ops
+    (let* ((cnt (length openat-ops))
+           (ops (sb-alien:make-alien (sb-alien:unsigned 64) (* 4 cnt)))
+           (ops-sap (sb-alien:alien-sap ops)))
+      (push ops (car pool))
+      (loop for (path oflags mode dst-fd) in openat-ops
+            for i of-type fixnum from 0
+            for poct = (%assert-no-nuls (%arg->octets path) "openat-path")
+            for pbuf = (%alloc-c-byte-string poct)
+            do (push pbuf (car pool))
+               (setf (sb-sys:sap-ref-64 ops-sap (* i 32))
+                     (sb-sys:sap-int (sb-alien:alien-sap pbuf))
+                     (sb-sys:sap-ref-64 ops-sap (+ (* i 32) 8)) oflags
+                     (sb-sys:sap-ref-64 ops-sap (+ (* i 32) 16)) mode
+                     (sb-sys:signed-sap-ref-64 ops-sap (+ (* i 32) 24))
+                     dst-fd))
+      (setf (sb-sys:sap-ref-64 spec-sap +spawn-off-openat-ops+)
+            (sb-sys:sap-int ops-sap)
+            (sb-sys:sap-ref-64 spec-sap +spawn-off-openat-count+)
+            cnt))))
+
+#+ (and sbcl x86-64 linux)
+(defun %set-spec-path (spec-sap pool path offset label)
+  "Store PATH as a C string at OFFSET of the spec, when there is one.
+Returns its length in bytes, or NIL."
+  (when path
+    (let* ((oct (%assert-no-nuls (%arg->octets path) label))
+           (buf (%alloc-c-byte-string oct)))
+      (push buf (car pool))
+      (setf (sb-sys:sap-ref-64 spec-sap offset)
+            (sb-sys:sap-int (sb-alien:alien-sap buf)))
+      (length oct))))
+
+#+ (and sbcl x86-64 linux)
+(defun %set-spec-paths (spec-sap pool eff-flags chdir devnull-path
+                        nohup-path1 nohup-path2 exec-context)
+  "Store the paths the child needs: the directory to change to, the files for
+/dev/null and nohup, and the SELinux exec context with the files it is set
+through."
+  (%set-spec-path spec-sap pool chdir +spawn-off-chdir-path+ "chdir")
+  (%set-spec-path spec-sap pool devnull-path +spawn-off-devnull-path+
+                  "devnull-path")
+  (%set-spec-path spec-sap pool nohup-path1 +spawn-off-nohup-path1+
+                  "nohup-path1")
+  (%set-spec-path spec-sap pool nohup-path2 +spawn-off-nohup-path2+
+                  "nohup-path2")
+  (when (logtest eff-flags +spawn-selinux-exec+)
+    (let ((clen (%set-spec-path spec-sap pool exec-context
+                                +spawn-off-exec-con-str+ "exec-context")))
+      (setf (sb-sys:sap-ref-64 spec-sap +spawn-off-exec-con-len+)
+            (1+ (or clen 0))))
+    (%set-spec-path spec-sap pool "/proc/thread-self/attr/exec"
+                    +spawn-off-selinux-path1+ "selinux-path1")
+    (%set-spec-path spec-sap pool "/proc/self/attr/exec"
+                    +spawn-off-selinux-path2+ "selinux-path2")))
+
+#+ (and sbcl x86-64 linux)
+(defun %set-spec-scalars (spec-sap eff-flags priority write-fd read-fd
+                          default-sigmask ignore-sigmask block-sigmask)
+  "Store the flags, the priority, the status pipe and the signal masks."
+  (setf (sb-sys:sap-ref-64 spec-sap +spawn-off-flags+) eff-flags
+        (sb-sys:signed-sap-ref-64 spec-sap +spawn-off-priority+) priority
+        (sb-sys:signed-sap-ref-64 spec-sap +spawn-off-err-pipe-fd+) write-fd
+        (sb-sys:signed-sap-ref-64 spec-sap +spawn-off-read-pipe-fd+) read-fd
+        (sb-sys:sap-ref-64 spec-sap +spawn-off-all-ones-mask+)
+        #xffffffffffffffff
+        (sb-sys:sap-ref-64 spec-sap +spawn-off-default-sigmask+)
+        default-sigmask
+        (sb-sys:sap-ref-64 spec-sap +spawn-off-ignore-sigmask+) ignore-sigmask
+        (sb-sys:sap-ref-64 spec-sap +spawn-off-block-sigmask+) block-sigmask
+        (sb-sys:sap-ref-64 spec-sap +spawn-off-sigpipe-mask+) +sigpipe-bit+
+        (sb-sys:sap-ref-64 spec-sap +spawn-off-sigaction-ign+) 1
+        (sb-sys:sap-ref-64 spec-sap +spawn-off-sigaction-dfl+) 0))
+
+#+ (and sbcl x86-64 linux)
+(defun %finish-spawn (pid eff-flags read-fd pkt-sap wait)
+  "Complete a spawn after the child PID was created: put it in its own process
+group if the flags say so, read what the child reported, and wait for it when
+WAIT is true.  Returns what SPAWN-PROCESS returns."
+  (when (logtest eff-flags +spawn-setpgid+)
+    (clear-errno)
+    (when (< (%setpgid pid pid) 0)
+      (let ((e (errno)))
+        (unless (or (= e sb-posix:eacces) (= e sb-posix:eperm)
+                    (= e sb-posix:esrch))
+          (%drain-status-pipe read-fd pkt-sap)
+          (wait-process pid)
+          (return-from %finish-spawn (values nil :setpgid e nil))))))
+  (multiple-value-bind (warnings fatal-stage fatal-errno)
+      (%drain-status-pipe read-fd pkt-sap)
+    (cond
+      (fatal-stage
+       (wait-process pid)
+       (values nil fatal-stage fatal-errno warnings))
+      (wait
+       (multiple-value-bind (status sig werr) (wait-process pid)
+         (values status sig werr warnings)))
+      (t
+       (values pid nil nil warnings)))))
+
+#+ (and sbcl x86-64 linux)
 (defun spawn-process (command &key (flags +spawn-reset-signals+)
                                    (priority 0)
                                    argv0
@@ -1294,161 +1446,41 @@ Returns 4 values:
               (read-fd -1)
               (write-fd -1)
               (unblock-sigchld-p nil)
-              (pool nil))
+              ;; A box around the list of foreign memory to free at the end.
+              (pool (list nil)))
           (multiple-value-bind (rfd wfd perr) (%open-status-pipe pipe-sap)
             (when (< rfd 0)
               (return-from spawn-process (values nil :pipe perr nil)))
             (setf read-fd rfd write-fd wfd))
           (unwind-protect
-               (let* ((spec (sb-alien:make-alien (sb-alien:unsigned 64)
-                                                 (/ +spawn-spec-size+ 8)))
-                      (spec-sap (sb-alien:alien-sap spec)))
-                 (push spec pool)
-                 (dotimes (i (/ +spawn-spec-size+ 8))
-                   (setf (sb-sys:sap-ref-64 spec-sap (* i 8)) 0))
-                 (multiple-value-bind
-                       (cand-sap argv-sap envp-sap sh-path-sap sh-argv-sap
-                        next-pool)
-                     (%alloc-exec-tables prog-oct argv-octs environment
-                                         env-supplied-p pool)
-                   (setf pool next-pool
-                         (sb-sys:sap-ref-64 spec-sap +spawn-off-candidates+)
-                         (sb-sys:sap-int cand-sap)
-                         (sb-sys:sap-ref-64 spec-sap +spawn-off-argv+)
-                         (sb-sys:sap-int argv-sap)
-                         (sb-sys:sap-ref-64 spec-sap +spawn-off-envp+)
-                         (sb-sys:sap-int envp-sap)
-                         (sb-sys:sap-ref-64 spec-sap +spawn-off-sh-path+)
-                         (sb-sys:sap-int sh-path-sap)
-                         (sb-sys:sap-ref-64 spec-sap +spawn-off-sh-argv+)
-                         (sb-sys:sap-int sh-argv-sap)))
-                 (when fd-ops
-                   (let* ((cnt (length fd-ops))
-                          (ops (sb-alien:make-alien (sb-alien:signed 64)
-                                                    (* 2 cnt)))
-                          (ops-sap (sb-alien:alien-sap ops)))
-                     (push ops pool)
-                     (loop for (src . dst) in fd-ops
-                           for i of-type fixnum from 0
-                           do (setf (sb-sys:signed-sap-ref-64 ops-sap (* i 16))
-                                    src
-                                    (sb-sys:signed-sap-ref-64
-                                     ops-sap (+ (* i 16) 8))
-                                    dst))
-                     (setf (sb-sys:sap-ref-64 spec-sap +spawn-off-fd-ops+)
-                           (sb-sys:sap-int ops-sap)
-                           (sb-sys:sap-ref-64 spec-sap +spawn-off-fd-op-count+)
-                           cnt)))
-                 (when openat-ops
-                   (let* ((cnt (length openat-ops))
-                          (ops (sb-alien:make-alien (sb-alien:unsigned 64)
-                                                    (* 4 cnt)))
-                          (ops-sap (sb-alien:alien-sap ops)))
-                     (push ops pool)
-                     (loop for (path oflags mode dst-fd) in openat-ops
-                           for i of-type fixnum from 0
-                           for poct = (%assert-no-nuls (%arg->octets path)
-                                                       "openat-path")
-                           for pbuf = (%alloc-c-byte-string poct)
-                           do (push pbuf pool)
-                              (setf (sb-sys:sap-ref-64 ops-sap (* i 32))
-                                    (sb-sys:sap-int (sb-alien:alien-sap pbuf))
-                                    (sb-sys:sap-ref-64 ops-sap (+ (* i 32) 8))
-                                    oflags
-                                    (sb-sys:sap-ref-64 ops-sap (+ (* i 32) 16))
-                                    mode
-                                    (sb-sys:signed-sap-ref-64
-                                     ops-sap (+ (* i 32) 24))
-                                    dst-fd))
-                     (setf (sb-sys:sap-ref-64 spec-sap +spawn-off-openat-ops+)
-                           (sb-sys:sap-int ops-sap)
-                           (sb-sys:sap-ref-64 spec-sap +spawn-off-openat-count+)
-                           cnt)))
-                 (flet ((alloc-opt-path (path offset label)
-                          (when path
-                            (let* ((oct (%assert-no-nuls (%arg->octets path)
-                                                         label))
-                                   (buf (%alloc-c-byte-string oct)))
-                              (push buf pool)
-                              (setf (sb-sys:sap-ref-64 spec-sap offset)
-                                    (sb-sys:sap-int (sb-alien:alien-sap buf)))
-                              (length oct)))))
-                   (alloc-opt-path chdir +spawn-off-chdir-path+ "chdir")
-                   (alloc-opt-path devnull-path +spawn-off-devnull-path+
-                                   "devnull-path")
-                   (alloc-opt-path nohup-path1 +spawn-off-nohup-path1+
-                                   "nohup-path1")
-                   (alloc-opt-path nohup-path2 +spawn-off-nohup-path2+
-                                   "nohup-path2")
-                   (when (logtest eff-flags +spawn-selinux-exec+)
-                     (let ((clen (alloc-opt-path exec-context
-                                                 +spawn-off-exec-con-str+
-                                                 "exec-context")))
-                       (setf (sb-sys:sap-ref-64 spec-sap +spawn-off-exec-con-len+)
-                             (1+ (or clen 0))))
-                     (alloc-opt-path "/proc/thread-self/attr/exec"
-                                     +spawn-off-selinux-path1+ "selinux-path1")
-                     (alloc-opt-path "/proc/self/attr/exec"
-                                     +spawn-off-selinux-path2+ "selinux-path2")))
-                 (setf (sb-sys:sap-ref-64 spec-sap +spawn-off-flags+) eff-flags
-                       (sb-sys:signed-sap-ref-64 spec-sap +spawn-off-priority+)
-                       priority
-                       (sb-sys:signed-sap-ref-64 spec-sap +spawn-off-err-pipe-fd+)
-                       write-fd
-                       (sb-sys:signed-sap-ref-64 spec-sap +spawn-off-read-pipe-fd+)
-                       read-fd
-                       (sb-sys:sap-ref-64 spec-sap +spawn-off-all-ones-mask+)
-                       #xffffffffffffffff
-                       (sb-sys:sap-ref-64 spec-sap +spawn-off-default-sigmask+)
-                       default-sigmask
-                       (sb-sys:sap-ref-64 spec-sap +spawn-off-ignore-sigmask+)
-                       eff-ign
-                       (sb-sys:sap-ref-64 spec-sap +spawn-off-block-sigmask+)
-                       block-sigmask
-                       (sb-sys:sap-ref-64 spec-sap +spawn-off-sigpipe-mask+)
-                       +sigpipe-bit+
-                       (sb-sys:sap-ref-64 spec-sap +spawn-off-sigaction-ign+) 1
-                       (sb-sys:sap-ref-64 spec-sap +spawn-off-sigaction-dfl+) 0)
+               (let ((spec-sap (%make-spawn-spec pool)))
+                 (%set-spec-exec-tables spec-sap pool prog-oct argv-octs
+                                        environment env-supplied-p)
+                 (%set-spec-fd-ops spec-sap pool fd-ops)
+                 (%set-spec-openat-ops spec-sap pool openat-ops)
+                 (%set-spec-paths spec-sap pool eff-flags chdir devnull-path
+                                  nohup-path1 nohup-path2 exec-context)
+                 (%set-spec-scalars spec-sap eff-flags priority write-fd
+                                    read-fd default-sigmask eff-ign
+                                    block-sigmask)
                  (let ((pid (%raw-spawn spec-sap)))
                    (when (> pid 0)
                      (setf unblock-sigchld-p
                            (zerop (logand (sb-sys:sap-ref-64
                                            spec-sap +spawn-off-saved-sigmask+)
                                           +sigchld-bit+))))
-                   (dolist (a pool)
+                   (dolist (a (car pool))
                      (sb-alien:free-alien a))
-                   (setf pool nil)
+                   (setf (car pool) nil)
                    (when (>= write-fd 0)
                      (%close write-fd)
                      (setf write-fd -1))
                    (when (< pid 0)
                      (return-from spawn-process (values nil :fork (- pid) nil)))
-                   (when (logtest eff-flags +spawn-setpgid+)
-                     (clear-errno)
-                     (when (< (%setpgid pid pid) 0)
-                       (let ((e (errno)))
-                         (unless (or (= e sb-posix:eacces)
-                                     (= e sb-posix:eperm)
-                                     (= e sb-posix:esrch))
-                           (%drain-status-pipe read-fd pkt-sap)
-                           (wait-process pid)
-                           (return-from spawn-process
-                             (values nil :setpgid e nil))))))
-                   (multiple-value-bind (warnings fatal-stage fatal-errno)
-                       (%drain-status-pipe read-fd pkt-sap)
-                     (cond
-                       (fatal-stage
-                        (wait-process pid)
-                        (values nil fatal-stage fatal-errno warnings))
-                       (wait
-                        (multiple-value-bind (status sig werr)
-                            (wait-process pid)
-                          (values status sig werr warnings)))
-                       (t
-                        (values pid nil nil warnings))))))
+                   (%finish-spawn pid eff-flags read-fd pkt-sap wait)))
             (when unblock-sigchld-p
               (%unblock-sigchld))
-            (dolist (a pool)
+            (dolist (a (car pool))
               (sb-alien:free-alien a))
             (when (>= write-fd 0) (%close write-fd))
             (when (>= read-fd 0) (%close read-fd))))))))
