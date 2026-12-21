@@ -266,4 +266,182 @@ where that is known, so that a small result is not sent through a thread."
        (%call-with-spool target fn))
       (t (%call-with-pipe target fn)))))
 
+(defconstant +io-buffer-size+ (* 256 1024)
+  "Default 256 KiB streaming read(2) chunk size.")
+
+(defconstant +posix-fadv-sequential+ 2)
+(defconstant +madv-willneed+ 3)
+(defconstant +madv-dontneed+ 4)
+(defconstant +madv-hugepage+ 14)
+
+(declaim (inline %madvise))
+(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (sb-alien:define-alien-routine ("madvise" %madvise) sb-alien:int
+    (addr sb-sys:system-area-pointer)
+    (len sb-alien:unsigned-long)
+    (advice sb-alien:int)))
+
+(defun full-pread (fd sap count offset)
+  "Read up to COUNT bytes from FD at OFFSET into SAP, retrying short reads and
+EINTR.  Returns (VALUES BYTES-READ ERRNO-OR-NIL)."
+  (declare (type fixnum fd count offset)
+           (type sb-sys:system-area-pointer sap)
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((done 0))
+    (declare (type fixnum done))
+    (loop while (< done count)
+          do (let ((n (%pread fd (sb-sys:sap+ sap done)
+                              (- count done) (+ offset done))))
+               (declare (type fixnum n))
+               (cond ((> n 0) (incf done n))
+                     ((= n 0) (return-from full-pread (values done nil)))
+                     ((/= (errno) sb-posix:eintr)
+                      (return-from full-pread (values done (errno)))))))
+    (values done nil)))
+
+(defun full-pread-ub8 (fd offset buf max-bytes)
+  "Read up to MAX-BYTES starting at OFFSET from FD into octet vector BUF.
+Returns (VALUES BYTES-READ ERRNO-OR-NIL)."
+  (declare (type fixnum fd offset max-bytes)
+           (type octets buf)
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (sb-sys:with-pinned-objects (buf)
+    (full-pread fd (sb-sys:vector-sap buf) max-bytes offset)))
+
+(defun copy-fd-range (in-fd start out-fd len)
+  "Copy LEN bytes from IN-FD at offset START to OUT-FD via copy_file_range(2).
+Returns (VALUES COPIED-P ERRNO).  When COPIED-P is NIL and ERRNO is NIL,
+no bytes were copied and caller should fall back to userspace write(2)."
+  (declare (type fixnum in-fd start out-fd len)
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
+  #-linux
+  (declare (ignore in-fd start out-fd len))
+  #-linux
+  (values nil nil)
+  #+linux
+  (when (<= len 0)
+    (return-from copy-fd-range (values t nil)))
+  #+linux
+  (let ((rem len)
+        (copied 0))
+    (declare (type fixnum rem copied))
+    (sb-alien:with-alien ((off-buf (array (sb-alien:signed 64) 1)))
+      (let ((off-sap (sb-alien:alien-sap off-buf)))
+        (setf (sb-sys:signed-sap-ref-64 off-sap 0) start)
+        (loop while (plusp rem)
+              for n of-type fixnum
+                = (%copy-file-range in-fd off-sap out-fd (null-sap) rem 0)
+              do (cond ((> n 0)
+                        (incf copied n)
+                        (decf rem n))
+                       ((= n 0)
+                        (return-from copy-fd-range (values t nil)))
+                       ((= (errno) sb-posix:eintr))
+                       ((zerop copied)
+                        (return-from copy-fd-range (values nil nil)))
+                       (t
+                        (return-from copy-fd-range (values t (errno)))))))
+      (values t nil))))
+
+(defun %swar-find-u8-sap-backward (sap start end byte)
+  "Return the last offset of BYTE in SAP[START..END), or -1."
+  (declare (type sb-sys:system-area-pointer sap)
+           (type fixnum start end)
+           (type (unsigned-byte 8) byte)
+           (optimize (speed 3) (safety 0)))
+  (let ((limit end))
+    (declare (type fixnum limit))
+    #+#.(cl:if (cl:eq sb-c:*backend-byte-order* :little-endian) '(and) '(or))
+    (let ((splat (ldb (byte 64 0) (* byte #x0101010101010101))))
+      (declare (type (unsigned-byte 64) splat))
+      (loop while (>= (- limit 8) start)
+            do (let* ((i (- limit 8))
+                      (x (logxor (sb-sys:sap-ref-64 sap i) splat))
+                      ;; Borrow-isolated per-lane zero check so backward
+                      ;; integer-length never hits a false higher-lane carry.
+                      (sub (ldb (byte 64 0)
+                                (- (logior x #x8080808080808080)
+                                   #x0101010101010101)))
+                      (m (logandc2 #x8080808080808080 (logior sub x))))
+                 (declare (type fixnum i)
+                          (type (unsigned-byte 64) x sub m))
+                 (when (plusp m)
+                   (return-from %swar-find-u8-sap-backward
+                     (+ i (ash (the (mod 64) (1- (integer-length m))) -3))))
+                 (setf limit i))))
+    (loop while (> limit start)
+          do (decf limit)
+             (when (= (sb-sys:sap-ref-8 sap limit) byte)
+               (return-from %swar-find-u8-sap-backward limit)))
+    -1))
+
+(defun stream-fd-lines (fd delim fn &key (buffer-size +io-buffer-size+)
+                                         hold-last-line
+                                         (find-delim-backward
+                                          #'%swar-find-u8-sap-backward))
+  "Read FD in BUFFER-SIZE chunks and invoke (FN SAP START END EOF-P) on whole
+DELIM-terminated slices.  When HOLD-LAST-LINE is true, at least one line is
+kept until more bytes arrive or EOF is reached so EOF-P is exact for `$'.
+If FN returns a non-NIL value, streaming stops and returns (VALUES VALUE NIL).
+On read error, returns (VALUES NIL ERRNO); at normal EOF, (VALUES NIL NIL)."
+  (declare (type fixnum fd buffer-size)
+           (type (unsigned-byte 8) delim)
+           (type function fn find-delim-backward)
+           (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((buf (make-array (* 2 buffer-size) :element-type '(unsigned-byte 8)))
+        (valid 0))
+    (declare (type octets buf)
+             (type fixnum valid))
+    (loop
+      (let ((need (+ valid buffer-size)))
+        (declare (type fixnum need))
+        (when (> need (length buf))
+          (let ((new (make-array (max need (* 2 (length buf)))
+                                 :element-type '(unsigned-byte 8))))
+            (when (plusp valid)
+              (replace new buf :end2 valid))
+            (setf buf new))))
+      (let ((n (sb-sys:with-pinned-objects (buf)
+                 (%read fd (sb-sys:sap+ (sb-sys:vector-sap buf) valid)
+                        buffer-size))))
+        (declare (type fixnum n))
+        (cond
+          ((> n 0)
+           (incf valid n)
+           (let ((prefix 0))
+             (declare (type fixnum prefix))
+             (sb-sys:with-pinned-objects (buf)
+               (let* ((sap (sb-sys:vector-sap buf))
+                      (last (the fixnum
+                                 (funcall find-delim-backward sap 0 valid delim))))
+                 (declare (type fixnum last))
+                 (setf prefix
+                       (cond ((< last 0) 0)
+                             ((or (not hold-last-line) (< (1+ last) valid))
+                              (1+ last))
+                             (t
+                              (let ((prev (the fixnum
+                                               (funcall find-delim-backward
+                                                        sap 0 last delim))))
+                                (if (< prev 0) 0 (1+ prev))))))
+                 (when (plusp prefix)
+                   (let ((stop (funcall fn sap 0 prefix nil)))
+                     (when stop
+                       (return-from stream-fd-lines (values stop nil)))))))
+             (when (plusp prefix)
+               (let ((rem (- valid prefix)))
+                 (declare (type fixnum rem))
+                 (when (plusp rem)
+                   (replace buf buf :start2 prefix :end2 valid))
+                 (setf valid rem)))))
+          ((= n 0)
+           (when (plusp valid)
+             (let ((stop (sb-sys:with-pinned-objects (buf)
+                           (funcall fn (sb-sys:vector-sap buf) 0 valid t))))
+               (when stop
+                 (return-from stream-fd-lines (values stop nil)))))
+           (return-from stream-fd-lines (values nil nil)))
+          ((/= (errno) sb-posix:eintr)
+           (return-from stream-fd-lines (values nil (errno)))))))))
+
 ;;; io.cl ends here

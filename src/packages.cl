@@ -407,12 +407,22 @@
   (:use #:cl)
   (:import-from #:conslib.common
    #:errno
+   #:octets
+   #:%read
    #:%write
+   #:%pread
+   #:%copy-file-range
+   #:%posix-fadvise
    #:%free
    #:%aligned-alloc)
   (:export
    ;; Constants
    #:+page-size+
+   #:+io-buffer-size+
+   #:+posix-fadv-sequential+
+   #:+madv-willneed+
+   #:+madv-dontneed+
+   #:+madv-hugepage+
    #:+f-setpipe-sz+
    #:+f-getpipe-sz+
    #:+splice-f-move+
@@ -421,6 +431,7 @@
    ;; Syscall / libc bindings
    #:%write
    #:%splice
+   #:%madvise
    #:%aligned-alloc
    #:%free
 
@@ -429,6 +440,10 @@
    #:alloc-pages
    #:full-write
    #:full-writev
+   #:full-pread
+   #:full-pread-ub8
+   #:copy-fd-range
+   #:stream-fd-lines
    #:repeat-pattern
    #:set-pipe-size
    #:grow-pipe
