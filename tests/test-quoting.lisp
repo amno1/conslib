@@ -4,7 +4,7 @@
 (require :asdf)
 (pushnew (uiop:getcwd) asdf:*central-registry*
          :test #'equal)
-(asdf:load-system "conslib-common")
+(asdf:load-system "conslib/common")
 
 (defpackage #:conslib.quoting-test
   (:use #:cl))
