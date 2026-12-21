@@ -62,7 +62,7 @@ in, ORIGIN the program it clones, and AUTHORS wrote that."
   ;; The stream is of any kind.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (format stream "~a (~a) ~a~%~a~%~
-                  Original ~a version written by ~a.~%"
+                  After the original ~a version written by ~a.~%"
           program suite *version* *copyright-header* origin authors))
 
 (defun initialize-program-name (&optional (default "consutils"))
