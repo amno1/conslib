@@ -1,11 +1,12 @@
 # conslib
 
-The library contains shared Common Lisp code used by `consutils` (Lisp clones of
-coreutil-programs), `cons-grep` and `cons-sed`, also written in Common Lisp.
+This library contains shared Common Lisp code used by `consutils` (Lisp clones
+of GNU coreutils programs), `cons-grep` and `cons-sed`, also written in Common
+Lisp.
 
 It isn't meant as a general-purpose library, such as Alexandria or Serapeum, but
-is just a product of refactoring out code from a bunch of programs. As such, it
-is not documented as a standalone library (read the doc strings and look at
+is a product of refactoring out code from a bunch of programs. As such, it is
+not documented as a standalone library (read the doc strings and look at
 packages.cl).
 
 It serves similar purpose as Gnulib serves to coreutils, however, it is not
