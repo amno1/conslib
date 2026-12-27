@@ -200,4 +200,58 @@ negative when the read failed."
               (sb-sys:sap-ref-8 sap (+ fill n -1)))))
     n))
 
+(defun %drop-first (queue)
+  "Take the oldest chunk off QUEUE and keep it for reuse."
+  (declare (type holdback queue))
+  (let* ((chunk (holdback-first queue))
+         (next (chunk-next chunk)))
+    (setf (holdback-first queue) next)
+    (unless next
+      (setf (holdback-last queue) nil))
+    (if (holdback-spare queue)
+        (%free (chunk-sap chunk))
+        (setf (holdback-spare queue) chunk))))
+
+(defun %cut-chunk (queue chunk count emit)
+  "Give the oldest COUNT units of CHUNK to EMIT.  CHUNK holds that many."
+  (declare (type holdback queue)
+           (type chunk chunk)
+           (type fixnum count)
+           (type function emit))
+  ;; The chunk address is a raw word.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let* ((sap (chunk-sap chunk))
+         (start (chunk-start chunk))
+         (delim (holdback-delim queue))
+         (cut (if delim
+                  (simd-find-nth-u8-sap-forward
+                     sap start (chunk-fill chunk) delim count)
+                  (+ start count))))
+    (declare (type fixnum start cut))
+    (funcall emit sap start cut)
+    (setf (chunk-start chunk) cut)
+    (decf (chunk-units chunk) count)
+    (decf (holdback-total queue) count)))
+
+(defun %release (queue surplus emit)
+  "Give the oldest SURPLUS units of QUEUE to EMIT and forget them."
+  (declare (type holdback queue)
+           (type fixnum surplus)
+           (type function emit))
+  ;; The chunk address is a raw word.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (loop for chunk = (holdback-first queue)
+        while (and chunk (plusp surplus))
+        do (let ((units (chunk-units chunk)))
+             (declare (type fixnum units))
+             (cond ((< units surplus)
+                    (funcall emit (chunk-sap chunk)
+                             (chunk-start chunk) (chunk-fill chunk))
+                    (decf surplus units)
+                    (decf (holdback-total queue) units)
+                    (%drop-first queue))
+                   (t
+                    (%cut-chunk queue chunk surplus emit)
+                    (setf surplus 0))))))
+
 ;;; lastn.cl ends here
