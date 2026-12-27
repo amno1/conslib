@@ -62,4 +62,54 @@
   "A count or a place in a block."
   `(integer 0 ,+chunk-size+))
 
+
+;;; Files
+
+(defun %lines-before-block (sap size delim count)
+  "Look for the place in SAP[0..SIZE) where the last COUNT lines begin.
+Returns the offset of that place and 0, or NIL and how many of the COUNT
+delimiters are still to be found before this block."
+  (declare (type sb-sys:system-area-pointer sap)
+           (type block-index size)
+           (type index count)
+           (type (unsigned-byte 8) delim))
+  (let ((found (simd-count-u8-sap sap 0 size delim)))
+    (declare (type block-index found))
+    (if (< found count)
+        (values nil (- count found))
+        (values (simd-find-nth-u8-sap-forward
+                 sap 0 size delim (1+ (- found count)))
+                0))))
+
+;; A file ending in DELIM has its last COUNT lines after the delimiter number
+;; COUNT + 1 from the end.  Without it the last line is not terminated, and the
+;; delimiter number COUNT is the one.
+(defun %scan-backwards (fd start end count delim sap)
+  "Do the work of LAST-LINES-OFFSET, reading blocks into SAP."
+  (declare (type fixnum fd)
+           (type index start)
+           (type index end)
+           (type index count)
+           (type (unsigned-byte 8) delim)
+           (type sb-sys:system-area-pointer sap))
+  (loop with want of-type index = (1+ (min count (- end start)))
+        with high of-type index = end
+        while (> high start)
+        for low of-type index = (max start (- high +chunk-size+))
+        do (multiple-value-bind (got errno)
+               (full-pread fd sap (- high low) low)
+             (declare (type block-index got))
+             (when (or errno (< got (- high low)))
+               (return (values nil (or errno sb-posix:eio))))
+             (when (and (= high end) (/= (sb-sys:sap-ref-8 sap (1- got)) delim))
+               (setf want (max 0 (1- want))))
+             (multiple-value-bind (offset left)
+                 (%lines-before-block sap got delim want)
+               (when offset
+                 (return (values (the index (+ low (the block-index offset)))
+                                 nil)))
+               (setf want left
+                     high low)))
+        finally (return (values start nil))))
+
 ;;; lastn.cl ends here
