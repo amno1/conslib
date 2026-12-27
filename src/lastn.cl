@@ -112,4 +112,25 @@ delimiters are still to be found before this block."
                      high low)))
         finally (return (values start nil))))
 
+(defun last-lines-offset (fd start end count delim)
+  "Return the offset in the file FD where the last COUNT lines begin, and NIL.
+
+START and END bound the part of the file that is looked at.
+DELIM         is the byte that ends a line.
+
+START is returned if there are no more than COUNT lines.  If the file cannot be
+read, the values are NIL and the errno."
+  (declare (type fixnum fd)
+           (type index start)
+           (type index end)
+           (type index count)
+           (type (unsigned-byte 8) delim))
+  ;; The buffer address is boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (if (or (zerop count) (>= start end))
+      (values (max start end) nil)
+      (let ((sap (alloc-pages +chunk-size+)))
+        (unwind-protect (%scan-backwards fd start end count delim sap)
+          (%free sap)))))
+
 ;;; lastn.cl ends here
