@@ -158,7 +158,8 @@
   :depends-on ("sb-posix" "conslib/common" "conslib/io")
   :components ((:module "src"
                 :serial t
-                :components ((src "util")))))
+                :components ((src "util")
+                             (src "size")))))
 
 (defsystem "conslib/utmp"
   :description "Shared Linux utmp(5) database reader"
