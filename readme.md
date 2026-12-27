@@ -34,7 +34,7 @@ package `conslib.common`, `conslib.io` (all defined in `conslib.asd`). They are 
                        scanner, `--help` and `--version`
 - `conslib/spawn`    - spawning processes from a multithreaded image
 - `conslib/time`     - time formatting as GNU date does it
-- `conslib/io`       - `full-write`, `full-writev`, `full-pread`, `copy-fd-range`, `stream-fd-lines`, pipes, aligned buffers
+- `conslib/io`       - `full-write`, `full-writev`, `full-pread`, `copy-fd-range`, `copy-plain`, `stream-fd-lines`, pipes, aligned buffers
 - `conslib/lastn`    - finding or holding back the last lines or bytes of an input,
                        for `head` and `tail`; needs `cons-re`
 - `conslib/pool`     - a thread pool
