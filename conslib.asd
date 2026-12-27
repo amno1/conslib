@@ -169,3 +169,13 @@
   :components ((:module "src"
                 :serial t
                 :components ((src "utmp")))))
+
+(defsystem "conslib/lastn"
+  :description "Finding and holding back the last lines or bytes of an input"
+  :author "Arthur Miller <arthur.miller@live.com>"
+  :licence "GPLv3.0"
+  :version "0.1.0"
+  :depends-on ("conslib/common" "conslib/io" "cons-re")
+  :components ((:module "src"
+                :serial t
+                :components ((src "lastn")))))
