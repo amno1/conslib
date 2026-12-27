@@ -254,4 +254,37 @@ negative when the read failed."
                     (%cut-chunk queue chunk surplus emit)
                     (setf surplus 0))))))
 
+(defun holdback-release (queue emit)
+  "Give away the bytes of QUEUE that cannot be among the last ones.
+EMIT is called with a pointer and the bounds of each run of bytes."
+  (declare (type holdback queue)
+           (type function emit))
+  (%release queue (- (holdback-total queue) (holdback-keep queue)) emit))
+
+(defun holdback-finish (queue emit)
+  "Give away all that comes before the last lines or bytes, at the end of input.
+EMIT is called with a pointer and the bounds of each run of bytes."
+  (declare (type holdback queue)
+           (type function emit))
+  ;; A last line without its delimiter is a line too.
+  (let ((open (if (and (holdback-delim queue)
+                       (>= (holdback-last-byte queue) 0)
+                       (/= (holdback-last-byte queue) (holdback-delim queue)))
+                  1
+                  0)))
+    (declare (type bit open))
+    (%release queue
+              (- (the index (+ (holdback-total queue) open))
+                 (holdback-keep queue))
+              emit)))
+
+(defun holdback-free (queue)
+  "Release the memory of QUEUE."
+  (declare (type holdback queue))
+  (loop while (holdback-first queue)
+        do (%drop-first queue))
+  (let ((spare (shiftf (holdback-spare queue) nil)))
+    (when spare
+      (%free (chunk-sap spare)))))
+
 ;;; lastn.cl ends here
