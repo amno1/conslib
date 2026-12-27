@@ -97,7 +97,8 @@
   :depends-on ("sb-posix" "conslib/common")
   :components ((:module "src"
                 :serial t
-                :components ((src "io")))))
+                :components ((src "io")
+                             (src "copy")))))
 
 (defsystem "conslib/pool"
   :description "Shared persistent SBCL worker thread and scratch-buffer pool"

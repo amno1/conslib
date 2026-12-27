@@ -443,6 +443,16 @@
    #:full-pread
    #:full-pread-ub8
    #:copy-fd-range
+   #:make-buffer
+   #:free-buffer
+   #:+buffer-back-slack+
+   #:copy-plain
+   #:with-shared
+   #:%copy-buffer
+   #:+copy-buffer-size+
+   #:+pipe-size+
+   #:drain-pipe
+   #:empty-pipe
    #:stream-fd-lines
    #:repeat-pattern
    #:set-pipe-size
