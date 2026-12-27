@@ -133,4 +133,45 @@ read, the values are NIL and the errno."
         (unwind-protect (%scan-backwards fd start end count delim sap)
           (%free sap)))))
 
+
+;;; Streams
+
+(defstruct (chunk (:copier nil) (:predicate nil))
+  "A block of held bytes.  The ones from START to FILL are still held, and
+UNITS of them are counted: delimiters, or all the bytes."
+  (sap (alloc-pages +chunk-size+) :type sb-sys:system-area-pointer)
+  (start 0 :type fixnum)
+  (fill 0 :type fixnum)
+  (units 0 :type fixnum)
+  (next nil :type (or null chunk)))
+
+(defstruct (holdback (:copier nil)
+                     (:predicate nil)
+                     (:constructor make-holdback (keep delim)))
+  "The newest bytes of an input, at least its last KEEP lines or bytes.
+DELIM is the byte that ends a line, or NIL to count bytes."
+  (keep 0 :type index)
+  (delim nil :type (or null (unsigned-byte 8)))
+  (total 0 :type index)
+  (last-byte -1 :type fixnum)
+  (first nil :type (or null chunk))
+  (last nil :type (or null chunk))
+  (spare nil :type (or null chunk)))
+
+(defun %writable-chunk (queue)
+  "Return the chunk of QUEUE that the next read goes into."
+  (declare (type holdback queue))
+  (let ((last (holdback-last queue)))
+    (if (and last (< (chunk-fill last) +chunk-size+))
+        last
+        (let ((new (or (shiftf (holdback-spare queue) nil) (make-chunk))))
+          (setf (chunk-start new) 0
+                (chunk-fill new) 0
+                (chunk-units new) 0
+                (chunk-next new) nil)
+          (if last
+              (setf (chunk-next last) new)
+              (setf (holdback-first queue) new))
+          (setf (holdback-last queue) new)))))
+
 ;;; lastn.cl ends here
