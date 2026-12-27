@@ -18,18 +18,17 @@
   (require :sb-posix)
   (let ((this-file (or *load-truename* *compile-file-truename*)))
     (when this-file
-      (let* ((dir (make-pathname :directory (pathname-directory this-file)
-                                 :name nil :type nil))
-             (cc-asd (probe-file
-                      (merge-pathnames
-                       (make-pathname
-                        :directory '(:relative :up "character-classes")
-                        :name "character-classes" :type "asd")
-                       dir))))
-        (when cc-asd
-          (pushnew (make-pathname :directory (pathname-directory cc-asd)
-                                  :name nil :type nil)
-                   asdf:*central-registry* :test #'equal)))))
+      (let ((dir (make-pathname :name nil :type nil :defaults this-file)))
+        (dolist (name '("character-classes" "cons-re"))
+          (when (probe-file
+                 (merge-pathnames
+                  (make-pathname :directory (list :relative :up name)
+                                 :name name :type "asd")
+                  dir))
+            (pushnew (merge-pathnames
+                      (make-pathname :directory (list :relative :up name))
+                      dir)
+                     asdf:*central-registry* :test #'equal))))))
   (unless (find-package :conslib.system)
     (defpackage :conslib.system
       (:use :common-lisp :asdf))))
