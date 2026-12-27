@@ -174,4 +174,30 @@ DELIM is the byte that ends a line, or NIL to count bytes."
               (setf (holdback-first queue) new))
           (setf (holdback-last queue) new)))))
 
+(defun holdback-read (queue fd)
+  "Read more of FD into QUEUE.
+Returns the number of bytes read, which is 0 at the end of the input and
+negative when the read failed."
+  (declare (type holdback queue)
+           (type fixnum fd))
+  ;; The chunk address is a raw word.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let* ((chunk (%writable-chunk queue))
+         (sap (chunk-sap chunk))
+         (fill (chunk-fill chunk))
+         (n (%read fd (sb-sys:sap+ sap fill) (- +chunk-size+ fill)))
+         (delim (holdback-delim queue)))
+    (declare (type fixnum fill n))
+    (when (plusp n)
+      (let ((units (if delim
+                       (simd-count-u8-sap sap fill (+ fill n) delim)
+                       n)))
+        (declare (type fixnum units))
+        (incf (chunk-fill chunk) n)
+        (incf (chunk-units chunk) units)
+        (incf (holdback-total queue) units)
+        (setf (holdback-last-byte queue)
+              (sb-sys:sap-ref-8 sap (+ fill n -1)))))
+    n))
+
 ;;; lastn.cl ends here
