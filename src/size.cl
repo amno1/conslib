@@ -56,4 +56,52 @@ A number too big for 64 bits is returned as the largest size."
         (values n nil)
         (values +ulong-max+ t))))
 
+(defun %suffix-scale (str i)
+  "Return the base, power and length of the suffix at index I of STR, or NIL."
+  (declare (type cstring str)
+           (type fixnum i))
+  (let ((len (length str))
+        (entry (assoc (char str i) *size-suffix-powers*)))
+    (cond ((char= (char str i) #\b) (values 512 1 1))
+          ((null entry) nil)
+          ((and (<= (+ i 3) len)
+                (string= "iB" str :start2 (+ i 1) :end2 (+ i 3)))
+           (values 1024 (cdr entry) 3))
+          ((and (<= (+ i 2) len) (find (char str (+ i 1)) "BD"))
+           (values 1000 (cdr entry) 2))
+          (t (values 1024 (cdr entry) 1)))))
+
+(defun %scale-size (val base power)
+  "Return VAL times BASE to the POWER, or NIL if that does not fit in 64 bits."
+  (declare (type (unsigned-byte 64) val)
+           (type (integer 1 1024) base)
+           (type (integer 0 10) power))
+  ;; The size is any unsigned long, so it is boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (loop repeat power
+        do (if (> val (truncate +ulong-max+ base))
+               (return-from %scale-size nil)
+               (setf val (* val base))))
+  val)
+
+(defun %apply-suffix (str i val overflow-p suffixes)
+  "Return VAL scaled by the suffix at index I of STR, and NIL, or NIL and what
+is wrong."
+  (declare (type cstring str)
+           (type fixnum i)
+           (type (unsigned-byte 64) val)
+           (type simple-string suffixes))
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (when (= i (length str))
+    (return-from %apply-suffix
+      (if overflow-p (values nil :overflow) (values val nil))))
+  (multiple-value-bind (base power len)
+      (and (find (char str i) suffixes) (%suffix-scale str i))
+    (if (or (null base) (< (+ i len) (length str)))
+        (values nil :invalid-suffix)
+        (let ((scaled (%scale-size val base power)))
+          (if (and scaled (not overflow-p))
+              (values scaled nil)
+              (values nil :overflow))))))
+
 ;;; size.cl ends here
