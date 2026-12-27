@@ -476,7 +476,8 @@
   (:use #:cl)
   (:import-from #:character-classes
    #:ascii-char-p
-   #:whitespace-char-p)
+   #:whitespace-char-p
+   #:decimal-digit-char-p)
   (:import-from #:conslib.common
    #:cstring
    #:quote-arg
@@ -536,6 +537,7 @@
    #:quotef
 
    ;; gnulib-style unsigned integer parsing
+   #:parse-scaled-size
    #:%parse-xstrtoul-base0
    #:integer-arg))
 

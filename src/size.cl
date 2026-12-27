@@ -104,4 +104,34 @@ is wrong."
               (values scaled nil)
               (values nil :overflow))))))
 
+(defun parse-scaled-size (str suffixes)
+  "Return the size that STR spells and NIL, or NIL and what is wrong with it.
+
+STR      is a decimal number, a size suffix, or a number and then a suffix.
+SUFFIXES holds the suffix letters that are allowed.
+
+What is wrong is :INVALID, :INVALID-SUFFIX or :OVERFLOW."
+  (declare (type string str)
+           (type simple-string suffixes))
+  ;; The size is any unsigned long, so it is boxed on return.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (with-cstrings (str)
+    (let* ((len (length str))
+           (sign (%skip-while (lambda (c) (whitespace-char-p c :ascii)) str 0))
+           (start (if (and (< sign len) (char= (char str sign) #\+))
+                      (1+ sign)
+                      sign))
+           (end (%skip-while (lambda (c) (decimal-digit-char-p c :ascii))
+                             str start)))
+      (cond
+        ((and (< sign len) (char= (char str sign) #\-))
+         (values nil :invalid))
+        ((< start end)
+         (multiple-value-bind (val overflow-p) (%digits-value str start end)
+           (%apply-suffix str end val overflow-p suffixes)))
+        ;; A suffix on its own counts as one of it, but takes no '+'.
+        ((and (= sign start) (< start len) (find (char str start) suffixes))
+         (%apply-suffix str start 1 nil suffixes))
+        (t (values nil :invalid))))))
+
 ;;; size.cl ends here
