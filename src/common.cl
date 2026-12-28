@@ -1958,36 +1958,38 @@ STYLE is the one asked for; without it a terminal gets the environment's."
 (defvar *ignored-at-start* 0
   "The signals the program was started with ignored: bit N - 1 for signal N.")
 
-(defun %read-proc-status ()
-  "Return the contents of /proc/self/status, or NIL.
-
-Only calls that already work during SBCL's startup are used here."
-  ;; The buffer address is a raw word.
-  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((fd (sb-unix:unix-open "/proc/self/status" sb-unix:o_rdonly 0))
-        (buf (make-array 4096 :element-type '(unsigned-byte 8)))
-        (chunks '()))
-    (when fd
-      ;; The list of groups can be long, and SigIgn comes after it.
-      (loop for n = (sb-sys:with-pinned-objects (buf)
-                      (sb-unix:unix-read fd (sb-sys:vector-sap buf)
-                                         (length buf)))
-            while (and n (plusp n))
-            do (push (map 'string #'code-char (subseq buf 0 n)) chunks))
-      (sb-unix:unix-close fd)
-      (apply #'concatenate 'string (nreverse chunks)))))
+(defun %signal-ignored-p (sigaction signal action)
+  "True if SIGNAL is ignored now.  SIGACTION is the address of the C function
+and ACTION is a buffer for its struct sigaction."
+  (declare (type sb-sys:system-area-pointer sigaction))
+  (declare (type (integer 1 64) signal))
+  (declare (type (simple-array (unsigned-byte 64) (*)) action))
+  (sb-sys:with-pinned-objects (action)
+    ;; The handler is the first word, and SIG_IGN is 1.
+    (and (zerop (sb-alien:alien-funcall
+                 (sb-alien:sap-alien
+                  sigaction
+                  (* (function sb-alien:int sb-alien:int
+                               sb-sys:system-area-pointer
+                               sb-sys:system-area-pointer)))
+                 signal (sb-sys:int-sap 0) (sb-sys:vector-sap action)))
+         (= (aref action 0) 1))))
 
 (defun %ignored-signals ()
-  "The mask of signals ignored now, as /proc gives it."
-  ;; The text is of unknown length.
+  "The mask of signals ignored now: bit N - 1 for signal N."
+  ;; The mask is a whole word.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let* ((text (%read-proc-status))
-         (at (and text (search "SigIgn:" text)))
-         (start (and at (position-if #'hex-digit-char-p
-                                     text :start (+ at 7)))))
-    (if start
-        (values (parse-integer text :start start :radix 16 :junk-allowed t))
-        0)))
+  ;; Asking about each signal is several times faster than reading
+  ;; /proc/self/status.  sigaction is looked up here, because SBCL may not have
+  ;; linked it yet this early in its startup.
+  (loop with sigaction = (%dlsym (sb-sys:int-sap 0) "sigaction")
+        ;; glibc's struct sigaction is 152 bytes, or 19 words.
+        with action = (make-array 19 :element-type '(unsigned-byte 64))
+        with mask of-type (unsigned-byte 64) = 0
+        for signal of-type (integer 1 65) from 1 to 64
+        when (%signal-ignored-p sigaction signal action)
+          do (setf mask (logior mask (ash 1 (1- signal))))
+        finally (return mask)))
 
 (defun ignored-at-start-p (signal)
   "True if the program was started with SIGNAL ignored."
