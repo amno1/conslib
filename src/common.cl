@@ -162,8 +162,10 @@ system-octets expects it."
 (defun use-byte-error-output ()
   "Make *ERROR-OUTPUT* write names as the system gave them."
   (when (%byte-names-p)
+    ;; Without a name SBCL formats one, which costs time at every start.
     (setf *error-output*
-          (sb-sys:make-fd-stream 2 :output t :buffering :line
+          (sb-sys:make-fd-stream 2 :name "standard error"
+                                   :output t :buffering :line
                                    :external-format
                                    '(:latin-1 :replacement #\?)))))
 
