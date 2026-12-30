@@ -913,6 +913,20 @@ Returns NIL or an errno."
   "Write formatted diagnostic prefixed by *PROGRAM-NAME* to stderr."
   (apply #'diag-errno nil control args))
 
+(defun error-text (e)
+  "The diagnostic for the error E, in GNU's words for a failed write to
+standard output."
+  ;; The condition's contents are dynamic.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  ;; Several streams may write to descriptor 1.
+  (if (and (typep e '(and stream-error simple-condition))
+           (let ((stream (stream-error-stream e)))
+             (and (typep stream 'sb-sys:fd-stream)
+                  (eql (sb-sys:fd-stream-fd stream) 1))))
+      (format nil "write error: ~a"
+              (car (last (simple-condition-format-arguments e))))
+      (princ-to-string e)))
+
 (defun integer-octets (n)
   "Return the integer N in decimal, as bytes."
   (declare (type integer n))
