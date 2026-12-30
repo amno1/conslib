@@ -168,6 +168,43 @@ Returns NIL, or the errno if it cannot be written."
   (write-string-fd
    fd (format nil "~:[~%~;~]==> ~a <==~%" first (quote-name name))))
 
+;;; What head and tail do alike.  Each leaves a run with status 1 by throwing
+;;; to the TAG of its own.
+
+(defun diag-and-throw (tag control &rest args)
+  "Print the diagnostic CONTROL with ARGS and throw status 1 to TAG."
+  (apply #'diag control args)
+  (throw tag 1))
+
+(defun throw-write-failed (tag errno)
+  "Report that standard output cannot be written because of ERRNO, and
+throw status 1 to TAG."
+  (diag-and-throw tag "error writing 'standard output': ~a" (strerror errno)))
+
+(defun write-header-or-throw (tag name first)
+  "Print the line that comes before the file NAME, or throw to TAG if that
+cannot be done.  FIRST is true before any other header."
+  (declare (type string name))
+  ;; The errno is boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((failed (write-file-header 1 name first)))
+    (when failed
+      (throw-write-failed tag failed))))
+
+(defun close-input-or-throw (tag)
+  "Close standard input, or report why not and throw status 1 to TAG."
+  (when (minusp (%close 0))
+    (diag-and-throw tag "-: ~a" (strerror (errno)))))
+
+(defun headers-wanted-p (setting files)
+  "True to print a header before each of FILES.  SETTING is :ALWAYS, :NEVER
+or :SEVERAL, which means when there is more than one."
+  (declare (type list files))
+  (case setting
+    (:always t)
+    (:never nil)
+    (t (and (rest files) t))))
+
 (defun %open-input (program name)
   "Return a descriptor reading NAME, or 0 for \"-\", or NIL if it cannot be
 opened.  PROGRAM names the command in the message that then is written."

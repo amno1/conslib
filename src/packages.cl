@@ -542,6 +542,7 @@
    #:strerror
    #:clear-errno
    #:%getenv
+   #:%close
    #:program-basename
    #:match-long-option
    #:match-long-option-arg
@@ -594,6 +595,10 @@
    #:parse-scaled-size
    #:parse-count
    #:write-file-header
+   #:throw-write-failed
+   #:write-header-or-throw
+   #:close-input-or-throw
+   #:headers-wanted-p
    #:call-with-input-item
    #:%parse-xstrtoul-base0
    #:integer-arg))
