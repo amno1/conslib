@@ -48,6 +48,11 @@
    #:file-status-ino
    #:file-status-mode
    #:file-status-size
+   #:file-status-blksize
+   #:file-status-mtime-sec
+   #:file-status-mtime-nsec
+   #:file-status
+   #:st-blksize
    #:fd-status
    #:path-status
    #:fd-mode

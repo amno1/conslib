@@ -1852,7 +1852,7 @@ space, put back."
 (defconstant +st-uid-offset+ #+x86-64 28 #-x86-64 24)
 (defconstant +st-gid-offset+ #+x86-64 32 #-x86-64 28)
 
-(declaim (inline st-dev st-ino st-mode st-uid st-gid st-size
+(declaim (inline st-dev st-ino st-mode st-uid st-gid st-size st-blksize
                  st-atime-sec st-atime-nsec st-mtime-sec st-mtime-nsec))
 ;; 64-bit fields are boxed where these are not inlined.
 (locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
@@ -1877,6 +1877,9 @@ space, put back."
   (defun st-size (status)
     (declare (type sb-sys:system-area-pointer status))
     (sb-sys:signed-sap-ref-64 status 48))
+  (defun st-blksize (status)
+    (declare (type sb-sys:system-area-pointer status))
+    (sb-sys:sap-ref-32 status 56))
   (defun st-atime-sec (status)
     (declare (type sb-sys:system-area-pointer status))
     (sb-sys:signed-sap-ref-64 status 72))
@@ -1923,7 +1926,10 @@ Returns what BODY does, or NIL, leaving the errno, if there is no status."
   (dev 0 :type (unsigned-byte 64))
   (ino 0 :type (unsigned-byte 64))
   (mode 0 :type (unsigned-byte 32))
-  (size 0 :type (signed-byte 64)))
+  (size 0 :type (signed-byte 64))
+  (blksize 0 :type (unsigned-byte 32))
+  (mtime-sec 0 :type fixnum)
+  (mtime-nsec 0 :type fixnum))
 (declaim (sb-ext:unmuffle-conditions sb-ext:compiler-note))
 
 (declaim (inline %read-file-status))
@@ -1935,7 +1941,10 @@ Returns what BODY does, or NIL, leaving the errno, if there is no status."
   (make-file-status :dev (st-dev status)
                     :ino (st-ino status)
                     :mode (st-mode status)
-                    :size (st-size status)))
+                    :size (st-size status)
+                    :blksize (st-blksize status)
+                    :mtime-sec (st-mtime-sec status)
+                    :mtime-nsec (st-mtime-nsec status)))
 
 (defun fd-status (fd)
   "Return the FILE-STATUS of the open file FD, or NIL, leaving the errno."
