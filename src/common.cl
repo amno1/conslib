@@ -896,6 +896,9 @@ Returns NIL or an errno."
     (setf (fill-pointer buf) 0)
     (write-all fd (%out-data buf) 0 n)))
 
+(declaim (ftype (function (fixnum fixnum fixnum)
+                          (values (or null index) &optional))
+                seek))
 (defun seek (fd offset whence)
   "Move the position of FD to OFFSET from WHENCE, one of the SB-POSIX SEEK-
 constants.  Returns the new position, or NIL, leaving the errno, if FD cannot
@@ -915,6 +918,10 @@ do that."
 (defconstant +pollnval+ #x20)
 (defconstant +pollrdband+ #x80)
 
+(declaim (ftype (function (fixnum fixnum fixnum fixnum fixnum)
+                          (values (or (unsigned-byte 16) (member nil :error))
+                                  &optional (unsigned-byte 16)))
+                poll-two))
 (defun poll-two (fd1 fd2 events1 events2 timeout)
   "Wait until one of the descriptors FD1 and FD2, -1 for none, has something.
 
