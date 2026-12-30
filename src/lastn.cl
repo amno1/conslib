@@ -47,12 +47,7 @@
       (:export
        #:*presume-input-pipe*
        #:last-lines-offset
-       #:holdback-copy
-       #:make-holdback
-       #:holdback-read
-       #:holdback-release
-       #:holdback-finish
-       #:holdback-free))))
+       #:holdback-copy))))
 
 (in-package #:conslib.lastn)
 
