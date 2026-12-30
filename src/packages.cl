@@ -580,6 +580,7 @@
    #:parse-scaled-size
    #:parse-count
    #:write-file-header
+   #:call-with-input-item
    #:%parse-xstrtoul-base0
    #:integer-arg))
 

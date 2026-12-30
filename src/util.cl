@@ -168,4 +168,45 @@ Returns NIL, or the errno if it cannot be written."
   (write-string-fd
    fd (format nil "~:[~%~;~]==> ~a <==~%" first (quote-name name))))
 
+(defun %open-input (program name)
+  "Return a descriptor reading NAME, or 0 for \"-\", or NIL if it cannot be
+opened.  PROGRAM names the command in the message that then is written."
+  (declare (type string program)
+           (type string name))
+  ;; The name is any kind of string.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (if (string= name "-")
+      0
+      (handler-case (sb-posix:open name sb-posix:o-rdonly)
+        (sb-posix:syscall-error (e)
+          (format *error-output* "~a: ~a: ~a~%" program name
+                  (strerror (sb-posix:syscall-errno e)))
+          nil))))
+
+(defun call-with-input-item (program item out header function)
+  "Open ITEM, write its header to OUT, and call FUNCTION with its name and
+descriptor.
+
+PROGRAM names the command in the message when ITEM cannot be opened.
+ITEM is a path, or \"-\" for standard input.
+HEADER is NIL for no header, :FIRST for the first one or :NEXT for another.
+
+Returns what FUNCTION returns, or NIL if ITEM could not be opened."
+  (declare (type string program)
+           (type fixnum out)
+           (type function function))
+  ;; ITEM is whatever the caller passed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let* ((name (if (pathnamep item) (namestring item) (string item)))
+         (fd (%open-input program name)))
+    (when fd
+      (unwind-protect
+           (progn
+             (when header
+               (write-file-header out (if (eql fd 0) "standard input" name)
+                                  (eq header :first)))
+             (funcall function name fd))
+        (unless (eql fd 0)
+          (sb-posix:close fd))))))
+
 ;;; util.cl ends here
