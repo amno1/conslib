@@ -197,6 +197,7 @@
    #:group-digits
    #:use-byte-error-output
    #:write-string-fd
+   #:seek
    #:diag
    #:diag-errno
    #:lookup-pwuid

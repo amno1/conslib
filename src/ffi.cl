@@ -51,7 +51,8 @@
                  %sigrtmin %sigrtmax %sigwaitinfo %signal %raise
                  %timer-create %timer-settime %timer-delete %prctl2
                  %setrlimit
-                 %pipe2 %waitpid %getlogin-r %setpgid %nanosleep))
+                 %pipe2 %waitpid %getlogin-r %setpgid %nanosleep
+                 %lseek))
 
 (locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   ;; FD, I/O, and filesystem bindings
@@ -74,6 +75,11 @@
     (dirfd sb-alien:int)
     (path sb-alien:c-string)
     (flags sb-alien:int))
+
+  (sb-alien:define-alien-routine ("lseek" %lseek) sb-alien:long
+    (fd sb-alien:int)
+    (offset sb-alien:long)
+    (whence sb-alien:int))
 
   (sb-alien:define-alien-routine ("fstatat" %fstatat) sb-alien:int
     (dirfd sb-alien:int)

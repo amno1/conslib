@@ -896,6 +896,16 @@ Returns NIL or an errno."
     (setf (fill-pointer buf) 0)
     (write-all fd (%out-data buf) 0 n)))
 
+(defun seek (fd offset whence)
+  "Move the position of FD to OFFSET from WHENCE, one of the SB-POSIX SEEK-
+constants.  Returns the new position, or NIL, leaving the errno, if FD cannot
+do that."
+  (declare (type fixnum fd offset whence))
+  ;; The offsets are raw words.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((position (%lseek fd offset whence)))
+    (and (<= 0 position most-positive-fixnum) position)))
+
 (defun write-string-fd (fd string)
   "Write raw byte-string STRING to FD; returns NIL or errno."
   (declare (type errno fd))
