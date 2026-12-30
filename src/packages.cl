@@ -57,6 +57,8 @@
    #:path-status
    #:fd-mode
    #:mode-type-p
+   #:file-type-p
+   #:process-exists-p
    #:st-dev
    #:st-ino
    #:st-mode
@@ -371,6 +373,7 @@
 (defpackage #:conslib.utmp
   (:use #:cl)
   (:import-from #:conslib.common
+   #:process-exists-p
    #:with-file-status
    #:st-mode
    #:st-atime-sec

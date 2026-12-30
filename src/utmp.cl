@@ -153,20 +153,6 @@ with whether to check that its processes live, as is done for that one."
                               (quote-arg (second operands))))))
 
 
-;;; PID liveness check (mirrors READ_UTMP_CHECK_PIDS)
-
-(defun %pid-alive-p (pid)
-  (declare (type fixnum pid))
-  (if (<= pid 0)
-      t
-      (handler-case
-          (progn (sb-posix:kill pid 0) t)
-        (sb-posix:syscall-error (e)
-          (let ((errno (sb-posix:syscall-errno e)))
-            ;; ESRCH = dead, EPERM = alive but not ours (still counts)
-            (/= (the (signed-byte 32) errno) sb-posix:esrch))))))
-
-
 ;;; File reader
 
 (defconstant +read-size+ (* 64 +utmp-record-size+))
@@ -212,7 +198,7 @@ errno."
     (and (or user (not user-process-only))
          (not (and check-pids
                    user
-                   (not (%pid-alive-p (sb-sys:signed-sap-ref-32 sap 4))))))))
+                   (not (process-exists-p (sb-sys:signed-sap-ref-32 sap 4))))))))
 
 (defun read-utmp (filename &key check-pids user-process-only)
   "Return the records of the utmp(5) database FILENAME as UTMP-ENTRY structs,

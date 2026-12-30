@@ -1907,6 +1907,26 @@ or NIL, leaving the errno, if there is no status."
                           (%lstat ,path ,status)))
            ,@body)))))
 
+(defun file-type-p (path type &optional (follow-p t))
+  "True if the file PATH is of TYPE, an +S-IF...+ value.  FOLLOW-P asks about
+what a symbolic link points to."
+  (declare (type string path)
+           (type (unsigned-byte 32) type))
+  (and (with-file-status (status path follow-p)
+         (= (logand (st-mode status) +s-ifmt+) type))
+       t))
+
+(defun process-exists-p (pid)
+  "True unless there is no process PID.  A PID of 0 or less names no single
+process and counts as existing."
+  (declare (type fixnum pid))
+  (or (<= pid 0)
+      (handler-case (progn (sb-posix:kill pid 0) t)
+        (sb-posix:syscall-error (e)
+          ;; A process of another user refuses the signal but is there.
+          (/= (the (signed-byte 32) (sb-posix:syscall-errno e))
+              sb-posix:esrch)))))
+
 (defmacro with-fd-status ((status fd) &body body)
   "Run BODY with STATUS pointing at the struct stat of the open file FD.
 
