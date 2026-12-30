@@ -156,4 +156,16 @@ or :OVERFLOW."
        (maybe-exit +exit-failure+))
       (t val))))
 
+(defun write-file-header (fd name first)
+  "Write to FD the line that head and tail put before the file NAME.
+
+FIRST is true before any other header, and else an empty line comes before it.
+Returns NIL, or the errno if it cannot be written."
+  (declare (type fixnum fd)
+           (type string name))
+  ;; The errno is boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (write-string-fd
+   fd (format nil "~:[~%~;~]==> ~a <==~%" first (quote-name name))))
+
 ;;; util.cl ends here

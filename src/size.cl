@@ -134,4 +134,21 @@ What is wrong is :INVALID, :INVALID-SUFFIX or :OVERFLOW."
          (%apply-suffix str start 1 nil suffixes))
         (t (values nil :invalid))))))
 
+(defun parse-count (string &optional (suffixes "bkKmMGTPEZYRQ"))
+  "Return the count that STRING spells, such as a number of lines or bytes.
+
+SUFFIXES holds the multiplier letters that are allowed, by default those of
+head and tail.
+A count too large to hold is MOST-POSITIVE-FIXNUM.
+
+Returns NIL if STRING spells no count."
+  (declare (type string string)
+           (type simple-string suffixes))
+  ;; The parsed size may be a bignum.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (multiple-value-bind (size problem) (parse-scaled-size string suffixes)
+    (cond ((member problem '(:invalid :invalid-suffix)) nil)
+          (problem most-positive-fixnum)
+          (t (min size most-positive-fixnum)))))
+
 ;;; size.cl ends here

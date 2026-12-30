@@ -560,6 +560,8 @@
 
    ;; gnulib-style unsigned integer parsing
    #:parse-scaled-size
+   #:parse-count
+   #:write-file-header
    #:%parse-xstrtoul-base0
    #:integer-arg))
 
