@@ -18,7 +18,8 @@
 
 ;;; head -n -N prints what comes before the last N lines and tail -n N prints
 ;;; the lines themselves, and HOLDBACK-COPY does either.  Both need to know
-;;; where those lines begin.
+;;; where those lines begin.  For strings, which are in memory already,
+;;; INPUT-PART gives the part that SKIP-UNITS and COUNT-UNITS find.
 ;;; LAST-LINES-OFFSET finds that in a file by reading it backwards from the
 ;;; end.  An input that cannot be read backwards is read forwards instead, and
 ;;; a HOLDBACK keeps its newest lines or bytes in memory until it is known
@@ -47,7 +48,10 @@
       (:export
        #:*presume-input-pipe*
        #:last-lines-offset
-       #:holdback-copy))))
+       #:holdback-copy
+       #:skip-units
+       #:count-units
+       #:input-part))))
 
 (in-package #:conslib.lastn)
 
@@ -348,5 +352,56 @@ errno."
   (let ((queue (make-holdback count delim)))
     (unwind-protect (%holdback-loop queue in out last)
       (holdback-free queue))))
+
+;;; Lines and bytes in memory
+
+(defun skip-units (octets count delim)
+  "Return where OCTETS go on after their first COUNT lines or bytes.
+DELIM is the byte that ends a line, or NIL to count bytes."
+  (declare (type (simple-array (unsigned-byte 8) (*)) octets)
+           (type index count)
+           (type (or null (unsigned-byte 8)) delim))
+  ;; The pointer to the octets is a raw word.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((size (length octets)))
+    (cond ((or (null delim) (zerop count)) (min count size))
+          (t (sb-sys:with-pinned-objects (octets)
+               (multiple-value-bind (end missing)
+                   (simd-find-nth-u8-sap-forward
+                    (sb-sys:vector-sap octets) 0 size delim count)
+                 (if (plusp missing) size end)))))))
+
+(defun count-units (octets delim)
+  "Return how many lines OCTETS hold, or how many bytes if DELIM is NIL."
+  (declare (type (simple-array (unsigned-byte 8) (*)) octets)
+           (type (or null (unsigned-byte 8)) delim))
+  ;; The pointer to the octets is a raw word.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((size (length octets)))
+    (cond ((or (null delim) (zerop size)) size)
+          ;; A last line without its delimiter is a line too.
+          (t (+ (sb-sys:with-pinned-objects (octets)
+                  (simd-count-u8-sap (sb-sys:vector-sap octets) 0 size delim))
+                (if (= (aref octets (1- size)) delim) 0 1))))))
+
+(defun input-part (input bounds)
+  "Return the part of INPUT, a string or a vector of octets, that BOUNDS picks.
+
+BOUNDS is called with the octets of INPUT and returns where the part starts and
+ends in them.  A string is taken as its UTF-8 octets and gives a string, where
+a character that is cut in two becomes a question mark."
+  (declare (type vector input)
+           (type function bounds))
+  ;; INPUT is whatever the caller passed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((octets (if (stringp input)
+                    (sb-ext:string-to-octets input :external-format :utf-8)
+                    (coerce input '(simple-array (unsigned-byte 8) (*))))))
+    (multiple-value-bind (start end) (funcall bounds octets)
+      (let ((part (subseq octets start end)))
+        (if (stringp input)
+            (sb-ext:octets-to-string
+             part :external-format '(:utf-8 :replacement #\?))
+            part)))))
 
 ;;; lastn.cl ends here
