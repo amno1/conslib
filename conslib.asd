@@ -89,6 +89,16 @@
                 :serial t
                 :components ((src "duration")))))
 
+(defsystem "conslib/filesystems"
+  :description "The names of the Linux file system types, and which are local"
+  :author "Arthur Miller <arthur.miller@live.com>"
+  :licence "GPLv3.0"
+  :version "0.1.0"
+  :depends-on ("conslib/common")
+  :components ((:module "src"
+                :serial t
+                :components ((src "filesystems")))))
+
 (defsystem "conslib/io"
   :description "Shared low-level fd I/O, splice, pipe, and aligned buffer primitives"
   :author "Arthur Miller <arthur.miller@live.com>"

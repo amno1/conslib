@@ -357,6 +357,12 @@
    #:spawn-process
    #:wait-process))
 
+(defpackage #:conslib.filesystems
+  (:use #:cl)
+  (:export
+   #:filesystem-name
+   #:local-filesystem-p))
+
 (defpackage #:conslib.duration
   (:use #:cl)
   (:import-from #:conslib.common
