@@ -52,7 +52,7 @@
                  %timer-create %timer-settime %timer-delete %prctl2
                  %setrlimit
                  %pipe2 %waitpid %getlogin-r %setpgid %nanosleep
-                 %lseek))
+                 %lseek %pause))
 
 (locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   ;; FD, I/O, and filesystem bindings
@@ -494,6 +494,8 @@
   (sb-alien:define-alien-routine ("nanosleep" %nanosleep) sb-alien:int
     (req sb-sys:system-area-pointer)
     (rem sb-sys:system-area-pointer))
+
+  (sb-alien:define-alien-routine ("pause" %pause) sb-alien:int)
 
   (sb-alien:define-alien-variable ("environ" %c-environ)
       sb-sys:system-area-pointer))

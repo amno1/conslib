@@ -17,8 +17,8 @@
 ;;; Commentary:
 
 ;;; Durations as sleep and timeout take them: a C floating point number
-;;; with an optional s, m, h or d suffix, rounded up as gnulib does, and
-;;; their conversion to a timespec.
+;;; with an optional s, m, h or d suffix, rounded up as gnulib does, their
+;;; conversion to a timespec, and sleeping that long.
 
 ;;; Code:
 
@@ -63,7 +63,7 @@
          (ftype (function (double-float errno) (values double-float &optional))
                 dtimespec-bound)
          (ftype (function (string) (values double-float fixnum errno &optional))
-                %cl-strtod)
+                cl-strtod)
          (ftype (function (double-float)
                          (values s64 (signed-byte 32) &optional))
                 dtotimespec)
@@ -165,7 +165,7 @@
 
 ;; The locale's strtod, retried in the C locale when it stops early, so both
 ;; "1,5" and "1.5" work where the decimal point is a comma (gnulib cl_strtod).
-(defun %cl-strtod (str)
+(defun cl-strtod (str)
   "Value, end index and errno of the number leading STR."
   (with-cstrings (str)
     (let ((octets (%c-bytes str)))
@@ -213,11 +213,42 @@
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (with-cstrings (arg)
     (%with-traps-masked
-      (multiple-value-bind (value end err) (%cl-strtod arg)
+      (multiple-value-bind (value end err) (cl-strtod arg)
         (when (plusp end)
           (let ((seconds (dtimespec-bound value err)))
             (declare (type double-float seconds))
             (unless (or (%nanp seconds) (not (<= 0.0d0 seconds)))
               (%apply-suffix seconds arg end))))))))
+
+(defun %pause-while-interrupted ()
+  "Wait for signals for as long as pause(2) is merely interrupted."
+  (loop
+    ;; pause(2) only ever returns by failing.
+    (clear-errno)
+    (%pause)
+    (unless (= (errno) sb-posix:eintr)
+      (return (values)))))
+
+(defun xnanosleep (seconds)
+  "Sleep for SECONDS, resuming across EINTR.
+Returns NIL on success or errno on clock failure."
+  ;; This is more than a timespec holds, so we pause.  If pause fails, we
+  ;; sleep as long as we can, like gnulib.  FLOAT-NAN-P inspects the bits
+  ;; without trapping.
+  (when (and (not (sb-ext:float-nan-p seconds))
+             (<= (float +time-t-max+ 0.0d0) seconds))
+    (%pause-while-interrupted))
+  (multiple-value-bind (sec nsec) (dtotimespec seconds)
+    ;; 64-bit fields cover both LP64 and time64/x32 struct timespec.
+    (sb-alien:with-alien ((ts (array (sb-alien:signed 64) 2)))
+      (setf (sb-alien:deref ts 0) sec
+            (sb-alien:deref ts 1) nsec)
+      (loop with sap = (sb-alien:alien-sap ts)
+            do (clear-errno)
+               (when (zerop (%nanosleep sap sap))
+                 (return nil))
+               (let ((err (errno)))
+                 (unless (= err sb-posix:eintr)
+                   (return err)))))))
 
 ;;; duration.cl ends here

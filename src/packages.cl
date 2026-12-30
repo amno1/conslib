@@ -324,6 +324,7 @@
    #:%waitpid
    #:%setpgid
    #:%nanosleep
+   #:%pause
    #:%pidfd-open
    #:%pidfd-send-signal
    #:%c-environ
@@ -363,9 +364,13 @@
    #:%strtod-l
    #:s64
    #:+long-max+
-   #:+lc-numeric+)
+   #:+lc-numeric+
+   #:%nanosleep
+   #:%pause)
   (:export
    #:parse-duration
+   #:cl-strtod
+   #:xnanosleep
    #:dtimespec-bound
    #:dtotimespec
    #:+time-t-max+))
