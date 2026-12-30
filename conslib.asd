@@ -89,6 +89,16 @@
                 :serial t
                 :components ((src "duration")))))
 
+(defsystem "conslib/lisp"
+  :description "What the Lisp functions of the programs share"
+  :author "Arthur Miller <arthur.miller@live.com>"
+  :licence "GPLv3.0"
+  :version "0.1.0"
+  :depends-on ("sb-posix" "conslib/common")
+  :components ((:module "src"
+                :serial t
+                :components ((src "lisp-api")))))
+
 (defsystem "conslib/filesystems"
   :description "The names of the Linux file system types, and which are local"
   :author "Arthur Miller <arthur.miller@live.com>"

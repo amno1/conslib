@@ -357,6 +357,19 @@
    #:spawn-process
    #:wait-process))
 
+(defpackage #:conslib.lisp
+  (:use #:cl)
+  (:export
+   #:ensure-list
+   #:operands
+   #:quoting-style
+   #:emit-text
+   #:text-format
+   #:encode
+   #:decode
+   #:quoted-text
+   #:run-filter))
+
 (defpackage #:conslib.filesystems
   (:use #:cl)
   (:export
