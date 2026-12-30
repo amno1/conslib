@@ -118,30 +118,34 @@
   (or (shared-buffer *shared*)
       (setf (shared-buffer *shared*) (make-buffer +copy-buffer-size+))))
 
-(defun %read-write-loop (in out buf size limit exactp)
+(defun %read-write-loop (in out buf size limit exactp before)
   "Read from IN into BUF (up to SIZE bytes per call, LIMIT in all) and write to
-OUT.  Returns NIL on success, or (VALUES :READ/:WRITE ERRNO).  With EXACTP it
-is an error for the input to end before LIMIT bytes."
+OUT.  BEFORE, if given, is called before the first byte is written.  With EXACTP
+it is an error for the input to end before LIMIT bytes.
+
+Returns the number of bytes copied, then NIL, or :READ or :WRITE and the errno."
   (declare (type fixnum in out size limit)
            (type sb-sys:system-area-pointer buf)
+           (type (or null function) before)
            (optimize (speed 3) (safety 1)))
-  (loop with rem of-type fixnum = limit
-        while (> rem 0)
-        do (let* ((want (min rem size))
-                  (n (%read in buf want)))
-             (declare (type fixnum want n))
-             (cond ((> n 0)
-                    (let ((e (full-write out buf n)))
-                      (when e (return (values :write e))))
-                    (decf rem n))
-                   ((= n 0)
-                    (return (if exactp
-                                (values :read sb-posix:eio)
-                                nil)))
-                   (t
-                    (let ((e (errno)))
-                      (unless (= e sb-posix:eintr)
-                        (return (values :read e)))))))))
+  (loop with total of-type fixnum = 0
+        while (< total limit)
+        for n of-type fixnum = (%read in buf (min (- limit total) size))
+        do (cond ((> n 0)
+                  (when (and before (zerop total))
+                    (funcall before))
+                  (let ((e (full-write out buf n)))
+                    (when e (return (values total :write e))))
+                  (setf total (the fixnum (+ total n))))
+                 ((= n 0)
+                  (return (if exactp
+                              (values total :read sb-posix:eio)
+                              (values total nil nil))))
+                 (t
+                  (let ((e (errno)))
+                    (unless (= e sb-posix:eintr)
+                      (return (values total :read e))))))
+        finally (return (values total nil nil))))
 
 (defun copy-read-write (in out buf size limit)
   "Plain read/write loop of at most LIMIT bytes.  Returns NIL when done or at end
@@ -149,7 +153,32 @@ of input, or the values :READ / :WRITE and the errno of the failing call."
   (declare (type fixnum in out size limit)
            (type sb-sys:system-area-pointer buf)
            (optimize (speed 3) (safety 1)))
-  (%read-write-loop in out buf size limit nil))
+  (multiple-value-bind (total kind errno)
+      (%read-write-loop in out buf size limit nil nil)
+    (declare (ignore total))
+    (values kind errno)))
+
+(defconstant +available-buffer-size+ (* 64 1024))
+
+(defun copy-available (in out limit &optional before)
+  "Copy what can be read from IN to OUT now, at most LIMIT bytes.
+BEFORE, if given, is called before the first byte is written.  An IN that does
+not block and has nothing more to give is not an error.
+
+Returns the number of bytes copied, then NIL, or :READ or :WRITE and the errno."
+  (declare (type fixnum in out limit)
+           (type (or null function) before))
+  ;; The buffer address and the errno are raw words.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((buf (alloc-pages +available-buffer-size+)))
+    (unwind-protect
+         (multiple-value-bind (total kind errno)
+             (%read-write-loop in out buf +available-buffer-size+ limit
+                               nil before)
+           (if (and (eq kind :read) (eql errno sb-posix:eagain))
+               (values total nil nil)
+               (values total kind errno)))
+      (%free buf))))
 
 (declaim (inline %want))
 (defun %want (most)
@@ -213,7 +242,10 @@ of input, or the values :READ / :WRITE and the errno of the failing call."
   (declare (type fixnum rd out n))
   ;; Descriptors, buffers and sizes are raw words.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (%read-write-loop rd out (%copy-buffer) +copy-buffer-size+ n t))
+  (multiple-value-bind (total kind errno)
+      (%read-write-loop rd out (%copy-buffer) +copy-buffer-size+ n t nil)
+    (declare (ignore total))
+    (values kind errno)))
 
 (defun empty-pipe (rd out n)
   "Move the N bytes in the pipe RD to OUT with splice, or with read/write

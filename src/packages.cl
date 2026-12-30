@@ -490,6 +490,7 @@
    #:free-buffer
    #:+buffer-back-slack+
    #:copy-plain
+   #:copy-available
    #:copy-descriptor
    #:with-shared
    #:%copy-buffer
