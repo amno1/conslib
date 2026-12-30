@@ -24,6 +24,9 @@
 ;;; end.  An input that cannot be read backwards is read forwards instead, and
 ;;; a HOLDBACK keeps its newest lines or bytes in memory until it is known
 ;;; whether they are among the last N.
+;;;
+;;; READ-THROUGH-UNITS goes the other way and reads past the first N, which
+;;; head -n N and tail -n +N do.
 
 ;;; Code:
 
@@ -49,6 +52,7 @@
        #:*presume-input-pipe*
        #:last-lines-offset
        #:holdback-copy
+       #:read-through-units
        #:skip-units
        #:count-units
        #:input-part))))
@@ -403,5 +407,47 @@ a character that is cut in two becomes a question mark."
             (sb-ext:octets-to-string
              part :external-format '(:utf-8 :replacement #\?))
             part)))))
+
+;;; The first part
+
+(declaim (inline read-through-units))
+(defun read-through-units (in count delim sap first largest visit)
+  "Read IN a block at a time until COUNT lines or bytes have gone by.
+
+DELIM is the byte that ends a line, or NIL to count bytes.  SAP is a buffer of
+LARGEST bytes.  The first read asks for FIRST bytes and each later one for
+twice as many, up to LARGEST.  VISIT is called with the length of each block,
+where the counted part of it ends and whether the count is now complete.  It
+returns NIL, or the errno of a write that failed.
+
+Returns NIL when the count is complete, :END when IN ends before that, or :READ
+or :WRITE and the errno."
+  (declare (type fixnum in)
+           (type index count)
+           (type (or null (unsigned-byte 8)) delim)
+           (type sb-sys:system-area-pointer sap)
+           (type index first)
+           (type index largest)
+           (type function visit))
+  (loop with left of-type index = count
+        with size of-type index = first
+        while (plusp left)
+        for n of-type fixnum = (%read in sap size)
+        do (cond ((> n 0)
+                  (multiple-value-bind (end missing)
+                      (if delim
+                          (simd-find-nth-u8-sap-forward sap 0 n delim left)
+                          (values (min n left) (max 0 (- left n))))
+                    (declare (type index end)
+                             (type index missing))
+                    (let ((failed (funcall visit n end (zerop missing))))
+                      (when failed
+                        (return (values :write failed))))
+                    (setf left missing
+                          size (min (* 2 size) largest))))
+                 ((= n 0) (return (values :end nil)))
+                 ((/= (errno) sb-posix:eintr)
+                  (return (values :read (errno)))))
+        finally (return (values nil nil))))
 
 ;;; lastn.cl ends here
