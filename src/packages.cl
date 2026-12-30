@@ -307,6 +307,13 @@
    #:%setrlimit
    #:%tee
    #:%poll
+   #:poll-two
+   #:+pollin+
+   #:+pollout+
+   #:+pollerr+
+   #:+pollhup+
+   #:+pollnval+
+   #:+pollrdband+
    #:%getloadavg
    #:%getpwuid
    #:%getpwnam

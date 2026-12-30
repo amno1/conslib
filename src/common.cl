@@ -906,6 +906,45 @@ do that."
   (let ((position (%lseek fd offset whence)))
     (and (<= 0 position most-positive-fixnum) position)))
 
+;;; poll(2)
+
+(defconstant +pollin+ 1)
+(defconstant +pollout+ 4)
+(defconstant +pollerr+ 8)
+(defconstant +pollhup+ #x10)
+(defconstant +pollnval+ #x20)
+(defconstant +pollrdband+ #x80)
+
+(defun poll-two (fd1 fd2 events1 events2 timeout)
+  "Wait until one of the descriptors FD1 and FD2, -1 for none, has something.
+
+EVENTS1 and EVENTS2 are the +POLL...+ events asked about for each.
+TIMEOUT is how many milliseconds to wait, or -1 to wait for ever.
+
+Returns the events seen on each as two values, NIL if the time ran out, or
+:ERROR, leaving the errno."
+  (declare (type fixnum fd1 fd2 timeout))
+  ;; The poll structures are raw memory.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  ;; struct pollfd[2], on the stack.
+  (sb-alien:with-alien ((pair (array (sb-alien:unsigned 8) 16)))
+    (let ((fds (sb-alien:alien-sap pair)))
+      (loop
+        (setf (sb-sys:sap-ref-32 fds 0) (ldb (byte 32 0) fd1)
+              (sb-sys:sap-ref-16 fds 4) events1
+              (sb-sys:sap-ref-16 fds 6) 0
+              (sb-sys:sap-ref-32 fds 8) (ldb (byte 32 0) fd2)
+              (sb-sys:sap-ref-16 fds 12) events2
+              (sb-sys:sap-ref-16 fds 14) 0)
+        (let ((ready (%poll fds 2 timeout)))
+          (cond ((plusp ready)
+                 (return (values (sb-sys:sap-ref-16 fds 6)
+                                 (sb-sys:sap-ref-16 fds 14))))
+                ((zerop ready)
+                 (return nil))
+                ((/= (errno) sb-posix:eintr)
+                 (return :error))))))))
+
 (defun write-string-fd (fd string)
   "Write raw byte-string STRING to FD; returns NIL or errno."
   (declare (type errno fd))
