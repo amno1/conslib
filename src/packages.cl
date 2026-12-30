@@ -424,7 +424,8 @@
    #:%copy-file-range
    #:%posix-fadvise
    #:%free
-   #:%aligned-alloc)
+   #:%aligned-alloc
+   #:fd-mode)
   (:export
    ;; Constants
    #:+page-size+
@@ -457,6 +458,7 @@
    #:free-buffer
    #:+buffer-back-slack+
    #:copy-plain
+   #:copy-descriptor
    #:with-shared
    #:%copy-buffer
    #:+copy-buffer-size+

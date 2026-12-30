@@ -346,6 +346,13 @@ does, and a fourth value that is true if the pipe was left empty."
       (splice-through-pipe in out)
       (splice-direct in out)))
 
+(defun copy-descriptor (in out limit)
+  "Copy at most LIMIT bytes from IN to OUT, whatever kind of files they are.
+Returns NIL, or :READ or :WRITE and the errno."
+  (declare (type fixnum in out limit))
+  ;; A closed descriptor has no mode, and reading it then reports the error.
+  (copy-plain in out (or (fd-mode in) 0) (or (fd-mode out) 0) nil limit))
+
 (defun copy-plain (in out in-mode out-mode
                    &optional (in-size nil) (limit most-positive-fixnum))
   "Copy from descriptor IN to OUT using the best mechanism available.
