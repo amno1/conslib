@@ -140,6 +140,22 @@ back a string of bytes."
                    (sb-sys:make-fd-stream fd :element-type '(unsigned-byte 8)))
     octets))
 
+(defun call-with-memory-file (input function)
+  "Call FUNCTION with the name of a file that holds INPUT, and return its values.
+
+INPUT is a string, which is taken as its UTF-8 octets, or a vector of octets."
+  (declare (type vector input)
+           (type function function))
+  ;; INPUT is whatever the caller passed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((fd (%memory-file
+             (if (stringp input)
+                 (encode input :utf-8)
+                 (coerce input '(simple-array (unsigned-byte 8) (*)))))))
+    (unwind-protect
+         (funcall function (format nil "/proc/self/fd/~d" fd))
+      (sb-posix:close fd))))
+
 (defun run-filter (input function)
   "Return what FUNCTION writes about INPUT, a string or a vector of octets.
 
@@ -150,22 +166,18 @@ what is not UTF-8 becomes a question mark."
            (type function function))
   ;; INPUT is whatever the caller passed.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
-  (let ((in (%memory-file
-             (if (stringp input)
-                 (encode input :utf-8)
-                 (coerce input '(simple-array (unsigned-byte 8) (*))))))
-        (out (%memory-file nil)))
+  (let ((out (%memory-file nil)))
     (unwind-protect
          (let ((stream (sb-sys:make-fd-stream
                         out :output t :element-type '(unsigned-byte 8))))
-           (funcall function (format nil "/proc/self/fd/~d" in) stream)
+           (call-with-memory-file
+            input (lambda (path) (funcall function path stream)))
            (finish-output stream)
            (let ((octets (%file-octets out)))
              (if (stringp input)
                  (sb-ext:octets-to-string
                   octets :external-format '(:utf-8 :replacement #\?))
                  octets)))
-      (sb-posix:close in)
       (sb-posix:close out))))
 
 ;;; lisp-api.cl ends here

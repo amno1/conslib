@@ -368,6 +368,7 @@
    #:encode
    #:decode
    #:quoted-text
+   #:call-with-memory-file
    #:run-filter))
 
 (defpackage #:conslib.filesystems
