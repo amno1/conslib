@@ -129,6 +129,7 @@
    #:u64
    #:s64
    #:octets
+   #:index
    #:+lc-ctype+
    #:+codeset+
    #:+lc-numeric+

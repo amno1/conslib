@@ -36,7 +36,8 @@
        #:simd-find-nth-u8-sap-forward)
       (:import-from #:conslib.common
        #:%read
-       #:%free)
+       #:%free
+       #:index)
       (:import-from #:conslib.io
        #:alloc-pages
        #:full-pread)
@@ -53,10 +54,6 @@
 (declaim (optimize (speed 3) (safety 1)))
 
 (defconstant +chunk-size+ (* 64 1024))
-
-(deftype index ()
-  "A count or a place in a file."
-  '(and fixnum unsigned-byte))
 
 (deftype block-index ()
   "A count or a place in a block."

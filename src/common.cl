@@ -33,6 +33,10 @@
 (deftype s64 () '(signed-byte 64))
 (deftype octets () '(simple-array (unsigned-byte 8) (*)))
 
+(deftype index ()
+  "A count or a place in a file."
+  '(and fixnum unsigned-byte))
+
 ;;; Exit statuses of GNU programs.  Some programs fail with other numbers.
 (defconstant +exit-success+ 0)
 (defconstant +exit-failure+ 1)
