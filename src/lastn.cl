@@ -17,7 +17,8 @@
 ;;; Commentary:
 
 ;;; head -n -N prints what comes before the last N lines and tail -n N prints
-;;; the lines themselves.  Both need to know where those lines begin.
+;;; the lines themselves, and HOLDBACK-COPY does either.  Both need to know
+;;; where those lines begin.
 ;;; LAST-LINES-OFFSET finds that in a file by reading it backwards from the
 ;;; end.  An input that cannot be read backwards is read forwards instead, and
 ;;; a HOLDBACK keeps its newest lines or bytes in memory until it is known
@@ -37,12 +38,16 @@
       (:import-from #:conslib.common
        #:%read
        #:%free
+       #:errno
        #:index)
       (:import-from #:conslib.io
        #:alloc-pages
+       #:full-write
        #:full-pread)
       (:export
+       #:*presume-input-pipe*
        #:last-lines-offset
+       #:holdback-copy
        #:make-holdback
        #:holdback-read
        #:holdback-release
@@ -54,6 +59,9 @@
 (declaim (optimize (speed 3) (safety 1)))
 
 (defconstant +chunk-size+ (* 64 1024))
+
+(defvar *presume-input-pipe* nil
+  "True to read every input as if it could not be read backwards.")
 
 (deftype block-index ()
   "A count or a place in a block."
@@ -275,6 +283,19 @@ EMIT is called with a pointer and the bounds of each run of bytes."
                  (holdback-keep queue))
               emit)))
 
+(defun %drain (queue emit)
+  "Give all that QUEUE still holds to EMIT, and forget it."
+  (declare (type holdback queue)
+           (type function emit))
+  ;; The chunk address is a raw word.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (loop for chunk = (holdback-first queue)
+        while chunk
+        do (funcall emit (chunk-sap chunk) (chunk-start chunk)
+                    (chunk-fill chunk))
+           (%drop-first queue))
+  (setf (holdback-total queue) 0))
+
 (defun holdback-free (queue)
   "Release the memory of QUEUE."
   (declare (type holdback queue))
@@ -283,5 +304,54 @@ EMIT is called with a pointer and the bounds of each run of bytes."
   (let ((spare (shiftf (holdback-spare queue) nil)))
     (when spare
       (%free (chunk-sap spare)))))
+
+(defun %holdback-loop (queue in out last)
+  "Do the work of HOLDBACK-COPY with QUEUE."
+  (declare (type holdback queue)
+           (type fixnum in out))
+  ;; The pointers are raw words.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((written 0)
+        (failed nil))
+    (declare (type fixnum written))
+    (flet ((emit (sap start end)
+             (declare (type fixnum start end))
+             (unless failed
+               (setf failed (full-write out (sb-sys:sap+ sap start)
+                                        (- end start)))
+               (incf written (- end start))))
+           (forget (sap start end)
+             (declare (ignore sap start end))))
+      (declare (dynamic-extent #'emit #'forget))
+      (loop with release = (if last #'forget #'emit)
+            for n of-type fixnum = (holdback-read queue in)
+            do (cond (failed
+                      (return (values written :write failed)))
+                     ((plusp n)
+                      (holdback-release queue release))
+                     ;; A non-blocking input that is empty has ended too,
+                     ;; where only its end is wanted.
+                     ((or (zerop n) (and last (= (errno) sb-posix:eagain)))
+                      (holdback-finish queue release)
+                      (when last
+                        (%drain queue #'emit))
+                      (return (values written (and failed :write) failed)))
+                     ((/= (errno) sb-posix:eintr)
+                      (return (values written :read (errno)))))))))
+
+(defun holdback-copy (in out count delim last)
+  "Copy to OUT what IN holds before its last COUNT lines or bytes.
+
+IN is read to its end, and only as much of it as needed is kept in memory.
+DELIM is the byte that ends a line, or NIL to count bytes.
+LAST means to copy those last lines or bytes instead of what comes before.
+
+Returns the number of bytes written, then NIL, or :READ or :WRITE and the
+errno."
+  (declare (type fixnum in out)
+           (type index count))
+  (let ((queue (make-holdback count delim)))
+    (unwind-protect (%holdback-loop queue in out last)
+      (holdback-free queue))))
 
 ;;; lastn.cl ends here
