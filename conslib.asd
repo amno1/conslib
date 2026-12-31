@@ -118,7 +118,8 @@
   :components ((:module "src"
                 :serial t
                 :components ((src "io")
-                             (src "copy")))))
+                             (src "copy")
+                             (src "outbuf")))))
 
 (defsystem "conslib/pool"
   :description "Shared persistent SBCL worker thread and scratch-buffer pool"

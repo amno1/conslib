@@ -471,8 +471,26 @@
    #:+f-getpipe-sz+
    #:+splice-f-move+
    #:+splice-f-gift+
+   #:+outbuf-size+
+
+   ;; The output buffer
+   #:outbuf
+   #:make-outbuf
+   #:%make-borrowed-outbuf
+   #:free-outbuf
+   #:with-outbuf
+   #:outbuf-flush
+   #:outbuf-reserve
+   #:outbuf-fd
+   #:outbuf-size
+   #:outbuf-sap
+   #:outbuf-fill
+   #:outbuf-error
+   #:outbuf-owned-p
+   #:outbuf-write-fn
 
    ;; Syscall / libc bindings
+   #:%memcpy
    #:%write
    #:%splice
    #:%madvise
