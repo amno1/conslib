@@ -234,16 +234,19 @@ Returns what FUNCTION returns, or NIL if ITEM could not be opened."
            (type function function))
   ;; ITEM is whatever the caller passed.
   (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  ;; With standard input closed, a file can be opened as descriptor 0, so the
+  ;; name tells whether it is standard input.
   (let* ((name (if (pathnamep item) (namestring item) (string item)))
+         (stdinp (string= name "-"))
          (fd (%open-input program name)))
     (when fd
       (unwind-protect
            (progn
              (when header
-               (write-file-header out (if (eql fd 0) "standard input" name)
+               (write-file-header out (if stdinp "standard input" name)
                                   (eq header :first)))
              (funcall function name fd))
-        (unless (eql fd 0)
+        (unless stdinp
           (sb-posix:close fd))))))
 
 ;;; util.cl ends here
