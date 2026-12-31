@@ -1165,25 +1165,6 @@ Returns (VALUES WARNINGS FATAL-STAGE FATAL-ERRNO)."
                        fatal-errno val)))
         finally (return (values (nreverse warnings) fatal-stage fatal-errno))))
 
-(defun %relocate-fd-above-2 (fd)
-  "Move FD to >= 3 with FD_CLOEXEC if FD < 3.
-Returns (VALUES NEW-FD ERRNO)."
-  (if (>= fd 3)
-      (values fd 0)
-      (multiple-value-bind (new-fd err)
-          (handler-case (values (sb-posix:fcntl fd +f-dupfd-cloexec+ 3) 0)
-            (sb-posix:syscall-error (c)
-              (values -1 (sb-posix:syscall-errno c))))
-        #-linux
-        (when (>= new-fd 0)
-          (handler-case (sb-posix:fcntl new-fd sb-posix:f-setfd 1)
-            (sb-posix:syscall-error (c)
-              (%close new-fd)
-              (setf new-fd -1
-                    err (sb-posix:syscall-errno c)))))
-        (%close fd)
-        (values new-fd err))))
-
 (defun %open-status-pipe (pipe-sap)
   "Create a CLOEXEC pipe with both endpoints at FD >= 3.
 Returns (VALUES READ-FD WRITE-FD ERRNO)."

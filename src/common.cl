@@ -2012,6 +2012,29 @@ Returns what BODY does, or NIL, leaving the errno, if there is no status."
                     :mtime-sec (st-mtime-sec status)
                     :mtime-nsec (st-mtime-nsec status)))
 
+(defun %relocate-fd-above-2 (fd)
+  "Move FD to 3 or higher, with FD_CLOEXEC, if it is 0, 1 or 2.  A negative
+FD, from a call that failed, is returned as it is.  Returns (VALUES NEW-FD
+ERRNO)."
+  (declare (type fixnum fd))
+  ;; The new descriptor and the errno are returned boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (if (or (>= fd 3) (minusp fd))
+      (values fd 0)
+      (multiple-value-bind (new-fd err)
+          (handler-case (values (sb-posix:fcntl fd +f-dupfd-cloexec+ 3) 0)
+            (sb-posix:syscall-error (c)
+              (values -1 (sb-posix:syscall-errno c))))
+        #-linux
+        (when (>= new-fd 0)
+          (handler-case (sb-posix:fcntl new-fd sb-posix:f-setfd 1)
+            (sb-posix:syscall-error (c)
+              (%close new-fd)
+              (setf new-fd -1
+                    err (sb-posix:syscall-errno c)))))
+        (%close fd)
+        (values new-fd err))))
+
 (defun fd-status (fd)
   "Return the FILE-STATUS of the open file FD, or NIL, leaving the errno."
   (with-fd-status (status fd)

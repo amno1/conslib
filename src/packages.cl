@@ -254,6 +254,7 @@
    #:%open
    #:%close
    #:%dup2
+   #:%relocate-fd-above-2
    #:%isatty
    #:%ttyname
    #:%stat
