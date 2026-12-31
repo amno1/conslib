@@ -101,3 +101,69 @@ bigger if N is more than it can hold."
             (outbuf-size out) size
             (outbuf-owned-p out) t)))
   nil)
+
+(declaim (inline %copy-small))
+(defun %copy-small (from from-offset to to-offset n)
+  "Copy N bytes, under 16 of them, from FROM at FROM-OFFSET to TO at TO-OFFSET
+with one or two loads and stores."
+  (declare (type sb-sys:system-area-pointer from to)
+           (type fixnum from-offset to-offset n))
+  (cond
+    ((>= n 8)
+     (let ((head (sb-sys:sap-ref-64 from from-offset))
+           (tail (sb-sys:sap-ref-64 from (+ from-offset (- n 8)))))
+       (setf (sb-sys:sap-ref-64 to to-offset) head
+             (sb-sys:sap-ref-64 to (+ to-offset (- n 8))) tail)))
+    ((>= n 4)
+     (let ((head (sb-sys:sap-ref-32 from from-offset))
+           (tail (sb-sys:sap-ref-32 from (+ from-offset (- n 4)))))
+       (setf (sb-sys:sap-ref-32 to to-offset) head
+             (sb-sys:sap-ref-32 to (+ to-offset (- n 4))) tail)))
+    (t
+     (loop for i of-type fixnum from 0 below n
+           do (setf (sb-sys:sap-ref-8 to (+ to-offset i))
+                    (sb-sys:sap-ref-8 from (+ from-offset i))))))
+  nil)
+
+(declaim (inline %copy-bytes))
+(defun %copy-bytes (from from-offset to to-offset n)
+  "Copy N bytes from FROM at FROM-OFFSET to TO at TO-OFFSET.  Spans of under 16
+bytes, which are most of them, are copied with one or two loads and stores, and
+longer ones with memcpy."
+  (declare (type sb-sys:system-area-pointer from to)
+           (type fixnum from-offset to-offset n))
+  (if (>= n 16)
+      (%memcpy (sb-sys:sap+ to to-offset) (sb-sys:sap+ from from-offset) n)
+      (%copy-small from from-offset to to-offset n))
+  nil)
+;;; Unchecked inline primitives; callers ensure room beforehand.
+
+(declaim (inline %put-byte-inline))
+(defun %put-byte-inline (out-sap out-fill byte)
+  "Write BYTE to OUT-SAP at OUT-FILL without checking capacity and return the
+new fill."
+  (declare (type sb-sys:system-area-pointer out-sap)
+           (type fixnum out-fill)
+           (type (unsigned-byte 8) byte))
+  (setf (sb-sys:sap-ref-8 out-sap out-fill) byte)
+  (the fixnum (1+ out-fill)))
+
+(declaim (inline %put-octets-inline))
+(defun %put-octets-inline (out-sap out-fill octets)
+  "Copy OCTETS to OUT-SAP at OUT-FILL without checking capacity or making a
+foreign call, and return the new fill."
+  (declare (type sb-sys:system-area-pointer out-sap)
+           (type fixnum out-fill)
+           (type (simple-array (unsigned-byte 8) (*)) octets))
+  (let ((n (length octets)))
+    (declare (type fixnum n))
+    (cond
+      ((= n 1)
+       (setf (sb-sys:sap-ref-8 out-sap out-fill) (aref octets 0)))
+      ((< n 16)
+       (loop for i of-type fixnum from 0 below n
+             do (setf (sb-sys:sap-ref-8 out-sap (+ out-fill i))
+                      (aref octets i))))
+      (t
+       (sb-kernel:copy-ub8-to-system-area octets 0 out-sap out-fill n)))
+    (the fixnum (+ out-fill n))))

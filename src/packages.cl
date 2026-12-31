@@ -488,6 +488,10 @@
    #:outbuf-error
    #:outbuf-owned-p
    #:outbuf-write-fn
+   #:%copy-small
+   #:%copy-bytes
+   #:%put-byte-inline
+   #:%put-octets-inline
 
    ;; Syscall / libc bindings
    #:%memcpy
