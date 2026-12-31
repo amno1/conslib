@@ -47,7 +47,10 @@
       (:import-from #:conslib.io
        #:alloc-pages
        #:full-write
-       #:full-pread)
+       #:full-pread
+       #:%aligned-alloc
+       #:%madvise
+       #:+madv-hugepage+)
       (:export
        #:*presume-input-pipe*
        #:last-lines-offset
@@ -62,6 +65,14 @@
 (declaim (optimize (speed 3) (safety 1)))
 
 (defconstant +chunk-size+ (* 64 1024))
+
+;; A huge page is this large, and a slab is cut into chunks.
+(defconstant +slab-size+ (* 2 1024 1024))
+(defconstant +chunks-per-slab+ (floor +slab-size+ +chunk-size+))
+
+;; The first chunks each have memory of their own, so that a queue which stays
+;; small does not pay for clearing a huge page.
+(defconstant +loose-chunks+ +chunks-per-slab+)
 
 (defvar *presume-input-pipe* nil
   "True to read every input as if it could not be read backwards.")
@@ -144,10 +155,14 @@ read, the values are NIL and the errno."
 
 ;;; Streams
 
-(defstruct (chunk (:copier nil) (:predicate nil))
+(defstruct (chunk (:copier nil)
+                  (:predicate nil)
+                  (:constructor make-chunk (sap loose)))
   "A block of held bytes.  The ones from START to FILL are still held, and
-UNITS of them are counted: delimiters, or all the bytes."
-  (sap (alloc-pages +chunk-size+) :type sb-sys:system-area-pointer)
+UNITS of them are counted: delimiters, or all the bytes.  LOOSE is true if SAP
+is memory of its own and not part of a slab."
+  (sap (sb-sys:int-sap 0) :type sb-sys:system-area-pointer)
+  (loose nil :type boolean)
   (start 0 :type fixnum)
   (fill 0 :type fixnum)
   (units 0 :type fixnum)
@@ -164,7 +179,49 @@ DELIM is the byte that ends a line, or NIL to count bytes."
   (last-byte -1 :type fixnum)
   (first nil :type (or null chunk))
   (last nil :type (or null chunk))
-  (spare nil :type (or null chunk)))
+  (spare nil :type (or null chunk))     ; chunks to use again
+  (made 0 :type index)                  ; chunks made so far
+  (slabs nil :type list))
+
+;;; Memory for the chunks
+
+(defun %new-slab ()
+  "Return +SLAB-SIZE+ bytes that the kernel may back with one huge page."
+  ;; The address is boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((sap (%aligned-alloc +slab-size+ +slab-size+)))
+    (when (zerop (sb-sys:sap-int sap))
+      (error "out of memory"))
+    ;; Where the advice is refused, the slab is ordinary memory.
+    (%madvise sap +slab-size+ +madv-hugepage+)
+    sap))
+
+(defun %new-chunk (queue)
+  "Return another chunk for QUEUE."
+  (declare (type holdback queue))
+  ;; The chunk addresses are raw words.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((in-slabs (- (holdback-made queue) +loose-chunks+)))
+    (declare (type fixnum in-slabs))
+    (incf (holdback-made queue))
+    (if (minusp in-slabs)
+        (make-chunk (alloc-pages +chunk-size+) t)
+        (let ((place (mod in-slabs +chunks-per-slab+)))
+          (when (zerop place)
+            (push (%new-slab) (holdback-slabs queue)))
+          (make-chunk (sb-sys:sap+ (first (holdback-slabs queue))
+                                   (* place +chunk-size+))
+                      nil)))))
+
+(defun %spare-chunk (queue)
+  "Take a chunk that QUEUE has finished with, or NIL if it has none."
+  (declare (type holdback queue))
+  (let ((chunk (holdback-spare queue)))
+    (when chunk
+      (setf (holdback-spare queue) (chunk-next chunk)))
+    chunk))
+
+;;; The queue
 
 (defun %writable-chunk (queue)
   "Return the chunk of QUEUE that the next read goes into."
@@ -172,7 +229,7 @@ DELIM is the byte that ends a line, or NIL to count bytes."
   (let ((last (holdback-last queue)))
     (if (and last (< (chunk-fill last) +chunk-size+))
         last
-        (let ((new (or (shiftf (holdback-spare queue) nil) (make-chunk))))
+        (let ((new (or (%spare-chunk queue) (%new-chunk queue))))
           (setf (chunk-start new) 0
                 (chunk-fill new) 0
                 (chunk-units new) 0
@@ -216,9 +273,8 @@ negative when the read failed."
     (setf (holdback-first queue) next)
     (unless next
       (setf (holdback-last queue) nil))
-    (if (holdback-spare queue)
-        (%free (chunk-sap chunk))
-        (setf (holdback-spare queue) chunk))))
+    (setf (chunk-next chunk) (holdback-spare queue)
+          (holdback-spare queue) chunk)))
 
 (defun %cut-chunk (queue chunk count emit)
   "Give the oldest COUNT units of CHUNK to EMIT.  CHUNK holds that many."
@@ -302,11 +358,17 @@ EMIT is called with a pointer and the bounds of each run of bytes."
 (defun holdback-free (queue)
   "Release the memory of QUEUE."
   (declare (type holdback queue))
+  ;; The addresses are boxed.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
   (loop while (holdback-first queue)
         do (%drop-first queue))
-  (let ((spare (shiftf (holdback-spare queue) nil)))
-    (when spare
-      (%free (chunk-sap spare)))))
+  (loop for chunk = (%spare-chunk queue)
+        while chunk
+        when (chunk-loose chunk)
+          do (%free (chunk-sap chunk)))
+  (loop for slab in (shiftf (holdback-slabs queue) nil)
+        do (%free slab))
+  (setf (holdback-made queue) 0))
 
 (defun %holdback-loop (queue in out last)
   "Do the work of HOLDBACK-COPY with QUEUE."
