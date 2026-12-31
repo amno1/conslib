@@ -95,15 +95,21 @@ With APPEND the file is opened for appending."
 (defun make-sink (output)
   "Return the stream for OUTPUT as RUN takes it, or nil for a pipe."
   (case output
-    (:pipe nil)
+    ((:pipe :closed) nil)
     ((:file :append) (open-sink (path "out") (eq output :append)))
     (t (open-sink output nil))))
 
-(defun command-line (program args input)
-  "Return PROGRAM and ARGS as a list, closing standard input if INPUT says so."
-  (if (eq (first input) :closed)
-      (list* "/bin/sh" "-c" "exec \"$0\" \"$@\" <&-" program args)
-      (cons program args)))
+(defun command-line (program args input output)
+  "Return PROGRAM and ARGS as a list.  Standard input or output is closed if
+INPUT or OUTPUT says so."
+  (let ((closing (format nil "~@[ <&-~*~]~@[ >&-~*~]"
+                         (eq (first input) :closed)
+                         (eq output :closed))))
+    (if (string= closing "")
+        (cons program args)
+        (list* "/bin/sh" "-c"
+               (concatenate 'string "exec \"$0\" \"$@\"" closing)
+               program args))))
 
 (defun execute (command in sink errors)
   "Run COMMAND and return its piped output and its exit status.
@@ -121,14 +127,16 @@ through a pipe when SINK is nil."
 (defun run (program args &key input (output :file) rest)
   "Run PROGRAM with ARGS and return a list of what it did.
 INPUT is nil, (:closed), or a kind and a file name for OPEN-INPUT.  OUTPUT is
-:FILE, :APPEND, :PIPE or the name of a device.  The list holds the output, the
-diagnostics, the exit status, and with REST what was left of the input."
+:FILE, :APPEND, :PIPE, :CLOSED or the name of a device.  The list holds the
+output, the diagnostics, the exit status, and with REST what was left of the
+input."
   (multiple-value-bind (in feeder) (open-input (first input) (second input))
     (let ((sink (make-sink output))
           (errors (open-sink (path "err") nil)))
       (unwind-protect
            (multiple-value-bind (piped status)
-               (execute (command-line program args input) in sink errors)
+               (execute (command-line program args input output)
+                        in sink errors)
              (list (case output
                      (:pipe piped)
                      ((:file :append) (slurp "out"))
