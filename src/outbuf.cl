@@ -167,3 +167,90 @@ foreign call, and return the new fill."
       (t
        (sb-kernel:copy-ub8-to-system-area octets 0 out-sap out-fill n)))
     (the fixnum (+ out-fill n))))
+
+;;; Checked writers
+
+(declaim (inline outbuf-put-byte))
+(defun outbuf-put-byte (out byte)
+  "Add BYTE to OUT."
+  (declare (type outbuf out)
+           (type (unsigned-byte 8) byte))
+  (when (= (outbuf-fill out) (outbuf-size out))
+    (outbuf-flush out))
+  (setf (outbuf-fill out)
+        (%put-byte-inline (outbuf-sap out) (outbuf-fill out) byte)))
+
+(defun %put-span-slow (out sap start end)
+  "Add the bytes SAP[START..END) to OUT when they do not fit in what is left of
+its buffer. Spans at least as large as OUT are written straight from SAP."
+  (declare (type outbuf out)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum start end))
+  ;; The pointer is boxed when it is passed on to the write function.
+  (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+  (let ((n (- end start)))
+    (declare (type fixnum n))
+    (outbuf-flush out)
+    (cond
+      ((>= n (outbuf-size out))
+       (when (null (outbuf-error out))
+         (let ((fn (outbuf-write-fn out))
+               (src (sb-sys:sap+ sap start)))
+           (setf (outbuf-error out)
+                 (if fn
+                     (funcall fn src n)
+                     (full-write (outbuf-fd out) src n))))))
+      (t
+       (%copy-bytes sap start (outbuf-sap out) 0 n)
+       (setf (outbuf-fill out) n)))))
+
+(declaim (inline outbuf-put-span))
+(defun outbuf-put-span (out sap start end)
+  "Add the bytes SAP[START..END) to OUT."
+  (declare (type outbuf out)
+           (type sb-sys:system-area-pointer sap)
+           (type fixnum start end))
+  (let ((n (- end start))
+        (fill (outbuf-fill out)))
+    (declare (type fixnum n fill))
+    (cond
+      ((<= n (- (outbuf-size out) fill))
+       (setf (outbuf-fill out)
+             (cond
+               ((>= n 16)
+                (%memcpy (sb-sys:sap+ (outbuf-sap out) fill)
+                         (sb-sys:sap+ sap start) n)
+                (the fixnum (+ fill n)))
+               (t
+                (%copy-small sap start (outbuf-sap out) fill n)
+                (the fixnum (+ fill n))))))
+      (t (%put-span-slow out sap start end)))))
+
+(defun %put-octets-slow (out octets)
+  "Add OCTETS to OUT when it does not fit in what is left of its buffer."
+  (declare (type outbuf out)
+           (type (simple-array (unsigned-byte 8) (*)) octets))
+  (let ((n (length octets)))
+    (declare (type fixnum n))
+    (outbuf-reserve out n)
+    (when (plusp n)
+      (sb-kernel:copy-ub8-to-system-area octets 0 (outbuf-sap out) 0 n))
+    (setf (outbuf-fill out) n)))
+
+(declaim (inline outbuf-put-octets))
+(defun outbuf-put-octets (out octets)
+  "Add the bytes in the vector OCTETS to OUT."
+  (declare (type outbuf out)
+           (type (simple-array (unsigned-byte 8) (*)) octets))
+  (let ((n (length octets))
+        (fill (outbuf-fill out)))
+    (declare (type fixnum n fill))
+    (cond
+      ((<= n (- (outbuf-size out) fill))
+       (setf (outbuf-fill out)
+             (%put-octets-inline (outbuf-sap out) fill octets)))
+      (t (%put-octets-slow out octets)))))
+
+
+;;; outbuf.cl ends here
+

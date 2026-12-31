@@ -492,6 +492,9 @@
    #:%copy-bytes
    #:%put-byte-inline
    #:%put-octets-inline
+   #:outbuf-put-byte
+   #:outbuf-put-span
+   #:outbuf-put-octets
 
    ;; Syscall / libc bindings
    #:%memcpy
