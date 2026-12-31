@@ -66,7 +66,7 @@
 
 (defconstant +chunk-size+ (* 64 1024))
 
-;; A huge page is this large, and a slab is cut into chunks.
+;; A slab is the size of a huge page, 2 MiB.  We cut each slab into chunks.
 (defconstant +slab-size+ (* 2 1024 1024))
 (defconstant +chunks-per-slab+ (floor +slab-size+ +chunk-size+))
 
@@ -192,7 +192,8 @@ DELIM is the byte that ends a line, or NIL to count bytes."
   (let ((sap (%aligned-alloc +slab-size+ +slab-size+)))
     (when (zerop (sb-sys:sap-int sap))
       (error "out of memory"))
-    ;; Where the advice is refused, the slab is ordinary memory.
+    ;; If the kernel says no, we still get the memory, just without
+    ;; huge pages.
     (%madvise sap +slab-size+ +madv-hugepage+)
     sap))
 
