@@ -240,6 +240,14 @@ for QUOTE-STRING."
       (locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
         (coerce (the string string) 'cstring))))
 
+;; A pointer or a 64-bit word has to be boxed when it is passed to, or
+;; returned from, a function that is not inline.
+(defmacro with-boxing (&body body)
+  "Run BODY, which has to box a pointer or a raw word, without the note
+about that."
+  `(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
+     ,@body))
+
 (defmacro with-cstrings ((&rest vars) &body body)
   "Rebind each of VARS to its SIMPLE-CHARACTER-STRING form for BODY."
   `(let ,(loop for v in vars collect `(,v (cstr ,v)))

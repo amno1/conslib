@@ -152,6 +152,7 @@
    #:+int-max+
    #:+long-max+
    #:cstr
+   #:with-boxing
    #:with-cstrings
    #:utsname-strings
    #:strerror
